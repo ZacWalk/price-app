@@ -7,9 +7,9 @@
         'x64-linux' = @{ debug = 'linux-debug'; release = 'linux-release' }
     }
     targets = @(
-        @{ id = 'cli'; kind = 'cli'; 'cmake-target' = 'crypto_cli'; 'test-label' = 'crypto'
+        @{ id = 'cli'; kind = 'cli'; 'cmake-target' = 'price_cli'; 'test-label' = 'price'
            'debug-path' = 'exe/cli-d{exe}'; 'release-path' = 'exe/cli{exe}' },
-        @{ id = 'app'; kind = 'gui'; 'cmake-target' = 'crypto_app'; 'test-label' = 'crypto'
+        @{ id = 'app'; kind = 'gui'; 'cmake-target' = 'price_app'; 'test-label' = 'price'
            'debug-path' = 'exe/app-d{exe}'; 'release-path' = 'exe/app{exe}'; platforms = @('x64-windows') }
     )
     commands = @{

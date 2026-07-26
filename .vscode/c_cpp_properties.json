@@ -5,8 +5,8 @@
             "name": "MSVC x64",
             "includePath": [
                 "${workspaceFolder}/src",
-                "${workspaceFolder}/../platform-h",
-                "${workspaceFolder}/build/release/_deps/platform_h-src"
+                "${workspaceFolder}/../libdesktop",
+                "${workspaceFolder}/build/release/_deps/libdesktop-src"
             ],
             "defines": [
                 "WIN32",

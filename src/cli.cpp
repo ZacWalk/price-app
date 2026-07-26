@@ -783,9 +783,10 @@ namespace
 			std::cerr << "DQN numerical version mismatch: legacy runs require crypto-app 0a1bae3; no implicit migration\n";
 			return 2;
 		}
-		if (config.agent == "dqn" && summary.get("libcmlp_revision") != CRYPTO_CMLP_REVISION)
+		// The manifest key keeps the library's former name, libcmlp; see experiment.cpp.
+		if (config.agent == "dqn" && summary.get("libcmlp_revision") != PRICE_LIBMLP_REVISION)
 		{
-			std::cerr << "libcmlp revision mismatch: use the recorded compatible application/library revision; no implicit migration\n";
+			std::cerr << "libmlp revision mismatch: use the recorded compatible application/library revision; no implicit migration\n";
 			return 2;
 		}
 		config.runs_root = root + "/verify";

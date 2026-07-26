@@ -607,11 +607,13 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 		writer.set("shuffled_control", "equal-elapsed-duration");
 		writer.set("rotated_control", "bar-exposure-and-recorded-cost-matched");
 	}
-	writer.set("dependency_manifest_sha256", CRYPTO_DEPENDENCY_MANIFEST_SHA256);
+	writer.set("dependency_manifest_sha256", PRICE_DEPENDENCY_MANIFEST_SHA256);
 	if (config.agent == "dqn")
 	{
+		// These keys and values keep the library's former name, libcmlp, on purpose:
+		// existing run manifests carry them and `verify` reads them back.
 		writer.set("dqn_numerics", DQN_NUMERICS);
-		writer.set("libcmlp_revision", CRYPTO_CMLP_REVISION);
+		writer.set("libcmlp_revision", PRICE_LIBMLP_REVISION);
 		writer.set("dqn_model_format", "CMLP-v1-binary32");
 		writer.set("dqn_initialization", "libcmlp-He-hidden-Xavier-linear");
 		writer.set("dqn_seed_mapping", "mix64-xor-halves-zero-to-one-v1");

@@ -60,51 +60,51 @@ Other Markdown describes the current system, not the steps used to build it.
 ## Architecture and dependencies
 
 `cli.exe` imports, trains, evaluates and writes. `app.exe` only reads and draws.
-Never put training or file writing in the viewer, or drawing/platform-h in the
+Never put training or file writing in the viewer, or drawing/libdesktop in the
 CLI. In `src/app.cpp`, use `pf::`, not Win32 types or headers.
 
 Four immutable full revisions are declared in
-[cmake/dd-dependencies.json](cmake/dd-dependencies.json): libcmlp owns neural
-math; libcfindata owns neutral transport/JSON/CSV/date utilities; spike-db is a storage benchmark
-dependency; platform-h is viewer-only. The storage benchmark is SPQB v1-only:
+[cmake/dd-dependencies.json](cmake/dd-dependencies.json): libmlp owns neural
+math; libfindata owns neutral transport/JSON/CSV/date utilities; libcandledb is a storage benchmark
+dependency; libdesktop is viewer-only. The storage benchmark is SPQB v1-only:
 never discard v2 metadata to force parity. Do not copy shared-library math,
 HTTP, parsing or storage implementations into the application.
 
 Binance acquisition is application-owned C11 in `src/binance`, built once as
 `binance_acquisition` and used by `cli download`. Keep its `fg_` contracts and
-`tests/binance_tests.c` regression suite, and use only public libcfindata
+`tests/binance_tests.c` regression suite, and use only public libfindata
 headers. OpenSSL SHA256 verification precedes libarchive extraction and all
 callbacks; retain archive/row limits, exact timestamps/decimals and spot/UM/CM
 semantics. There is no checksum bypass or silent fallback.
 
-The upstream dd 0.2.2 runtime is immutable. Do not edit `dd.ps1` or `.dd/`;
+The upstream dd 0.2.3 runtime is immutable. Do not edit `dd.ps1` or `.dd/`;
 their hashes are in [docs/dd-upstream.json](docs/dd-upstream.json). Extend
 [dd.psd1](dd.psd1) and [cmake/project-command.ps1](cmake/project-command.ps1).
 Do not add parallel build drivers or move dependency pins without coordination.
 
 Normal dependency acquisition uses recorded commits, not sibling checkouts.
-Explicit `CRYPTO_SOURCE_*` overrides must point at clean matching revisions;
+Explicit `PRICE_SOURCE_*` overrides must point at clean matching revisions;
 local override evidence is not proof of remote acquisition. Do not change
 another user's snapshots to make a build pass.
 
 ## Build and validation
 
 C++20, CMake/Ninja, PowerShell 7.4+. Windows uses MSVC; Linux builds the CLI
-without configuring platform-h. Read [README.md](README.md) for vcpkg setup and
+without configuring libdesktop. Read [README.md](README.md) for vcpkg setup and
 the dependency list, which the adoption test keeps in step with the pins.
 Windows uses static acquisition archives with `/MD` or `/MDd`; retain
 `/fp:precise` and Release `/arch:AVX2`.
 
 ```powershell
 .\dd.ps1 build release
-.\dd.ps1 test --label crypto --non-interactive
+.\dd.ps1 test --label price --non-interactive
 .\dd.ps1 data --dry-run
 .\dd.ps1 app  # offscreen
 ```
 
-The internal CMake targets are `crypto_cli` and `crypto_app`, with shared
-`crypto_core` and `crypto_network` libraries. Keep those identifiers and the
-`crypto` test label aligned across CMake, dd and CI.
+The internal CMake targets are `price_cli` and `price_app`, with shared
+`price_core` and `price_network` libraries. Keep those identifiers and the
+`price` test label aligned across CMake, dd and CI.
 
 **Do not launch a desktop viewer to validate a change.** Use the label-filtered
 command above, which checks both configurations and paints offscreen. Bare
@@ -113,8 +113,9 @@ upstream `dd test` also launches a desktop GUI smoke and is not safe unattended.
 
 Tests use project-local build/test artifacts or `tmp/`, never persistent
 `data/` or `runs/`. No market download is needed. The repository and every
-dependency are public under MIT: CI uses no secrets, and pull requests from
-forks run the same checks. Never add secrets or `pull_request_target` to CI.
+dependency are public, under MIT except libdesktop (LGPL-2.1-or-later): CI uses
+no secrets, and pull requests from forks run the same checks. Never add secrets
+or `pull_request_target` to CI.
 
 A check must be seen to fail: inject a controlled fault, rebuild, observe the
 intended failure, restore it and rerun. Keep exact legacy agent regression
@@ -127,7 +128,7 @@ proof that the new path is used.
 - Follow C++20, `snake_case`, tabs and existing formatting.
 - Use RAII and flat `std::vector` storage. No new owning raw pointers.
 - Features, rewards, replay and metrics stay binary64. The DQN alone uses
-  checked binary32 I/O through libcmlp and records its numerical contract.
+  checked binary32 I/O through libmlp and records its numerical contract.
 - Keep comments short and limited to non-obvious reasoning.
 - Return a code and stderr message at the CLI boundary; do not hide failures
   behind default values or successful-looking output.
