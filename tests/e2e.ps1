@@ -99,7 +99,7 @@ if ($LASTEXITCODE -ne 2 -or $output -notmatch 'legacy runs require') { throw 'Le
 [IO.File]::WriteAllText("$legacy/manifest.txt", ($text -replace '(?m)^libcmlp_revision=.*$', ('libcmlp_revision=' + ('0' * 40))))
 $output = & $Cli verify --run legacy-run --root "$root/legacy" 2>&1 | Out-String
 $checks++
-if ($LASTEXITCODE -ne 2 -or $output -notmatch 'libmlp revision mismatch') { throw 'Mismatched library revision was not explicitly rejected' }
+if ($LASTEXITCODE -ne 2 -or $output -notmatch 'mlp library \(libnncpu\) revision mismatch') { throw 'Mismatched library revision was not explicitly rejected' }
 foreach ($args in @(@('--batch','0'), @('--target-sync','0'), @('--lr','NaN'), @('--lr-decay','0'),
     @('--seeds','0'), @('--train','-1'), @('--agent','bogus'), @('--agnet','breakout'), @('--hidden','abc'),
     @('--hidden','64,0'), @('--epsilon-decay','-5'), @('stray'))) {

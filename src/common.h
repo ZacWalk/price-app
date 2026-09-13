@@ -98,4 +98,3 @@ bool parse_real(const std::string& s, xfloat& out);
 int64_t parse_duration_ms(const std::string& s);
 
 std::string format_time_ms(int64_t ms);
-

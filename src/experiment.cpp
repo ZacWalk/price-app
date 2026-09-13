@@ -19,8 +19,7 @@ namespace
 	metrics median_by_sharpe(std::vector<metrics> values)
 	{
 		if (values.empty()) return {};
-		std::sort(values.begin(), values.end(),
-			[](const metrics& a, const metrics& b) { return a.sharpe < b.sharpe; });
+		std::sort(values.begin(), values.end(), [](const metrics& a, const metrics& b) { return a.sharpe < b.sharpe; });
 		return values[values.size() / 2];
 	}
 
@@ -43,18 +42,17 @@ namespace
 		// One cost level hides how close a result sits to zero; b/e is the round
 		// trip at which it would be.
 		char buf[256];
-		snprintf(buf, sizeof buf,
-			"  %-22s %9.4f %8.2f %9.4f %8.3f %8.4f %s %s",
-			label.c_str(), m.net_return, m.sharpe, m.max_drawdown, m.turnover,
-			m.annual_return, bps_cell(breakeven_cost_bps(m, slippage_bps)).c_str(), share);
+		snprintf(buf, sizeof buf, "  %-22s %9.4f %8.2f %9.4f %8.3f %8.4f %s %s", label.c_str(), m.net_return, m.sharpe,
+		         m.max_drawdown, m.turnover, m.annual_return, bps_cell(breakeven_cost_bps(m, slippage_bps)).c_str(),
+		         share);
 		std::cout << buf << '\n';
 	}
 
 	void print_header()
 	{
 		char buf[256];
-		snprintf(buf, sizeof buf, "  %-22s %9s %8s %9s %8s %8s %8s %8s",
-			"", "net", "sharpe", "maxdd", "turnover", "annual", "b/e bps", "cost%");
+		snprintf(buf, sizeof buf, "  %-22s %9s %8s %9s %8s %8s %8s %8s", "", "net", "sharpe", "maxdd", "turnover",
+		         "annual", "b/e bps", "cost%");
 		std::cout << buf << '\n';
 	}
 
@@ -62,8 +60,8 @@ namespace
 	{
 		for (size_t i = 0; i < from.size(); i += 1)
 		{
-			into.add(from.time[i], from.price[i], from.position[i], from.gross[i], from.cost[i],
-				from.elapsed_ms[i], from.market_return[i], from.units[i]);
+			into.add(from.time[i], from.price[i], from.position[i], from.gross[i], from.cost[i], from.elapsed_ms[i],
+			         from.market_return[i], from.units[i]);
 		}
 	}
 
@@ -84,8 +82,8 @@ namespace
 			for (size_t i = 0; i < n; ++i)
 			{
 				const size_t j = (i + n - offset % n) % n;
-				out.add(log.time[i], log.price[i], log.position[i], log.position[i] * log.market_return[j],
-					log.cost[i], log.elapsed_ms[i], log.market_return[j], log.units[i]);
+				out.add(log.time[i], log.price[i], log.position[i], log.position[i] * log.market_return[j], log.cost[i],
+				        log.elapsed_ms[i], log.market_return[j], log.units[i]);
 			}
 			return out;
 		}
@@ -107,19 +105,21 @@ namespace
 	// commonest false positive here. Rotating inside each period asks whether
 	// timing earned it, rather than being exposed to that period's drift.
 	void print_periods(const trade_log& log, const int64_t interval_ms, const xfloat cost_bps,
-		const xfloat slippage_bps)
+	                   const xfloat slippage_bps)
 	{
 		using namespace std::chrono;
 		std::vector<int> years(log.size()), months(log.size());
 		for (size_t i = 0; i < log.size(); i += 1)
 		{
-			const year_month_day day{ floor<days>(sys_time<milliseconds>(milliseconds(log.time[i]))) };
+			const year_month_day day{floor<days>(sys_time<milliseconds>(milliseconds(log.time[i])))};
 			years[i] = static_cast<int>(day.year());
 			months[i] = years[i] * 12 + static_cast<int>(static_cast<unsigned>(day.month())) - 1;
 		}
-		const auto runs = [](const std::vector<int>& keys) {
+		const auto runs = [](const std::vector<int>& keys)
+		{
 			size_t count = keys.empty() ? 0 : 1;
-			for (size_t i = 1; i < keys.size(); i += 1) if (keys[i] != keys[i - 1]) count += 1;
+			for (size_t i = 1; i < keys.size(); i += 1)
+				if (keys[i] != keys[i - 1]) count += 1;
 			return count;
 		};
 		const bool monthly = runs(years) < 2;
@@ -127,9 +127,10 @@ namespace
 		if (runs(key) < 2) return;
 
 		std::cout << "\nBy calendar " << (monthly ? "month" : "year") << " (UTC), ensemble at " << cost_bps
-			<< " bps; rotated is a timing control inside each period\n";
+				  << " bps; rotated is a timing control inside each period\n";
 		char buf[160];
-		snprintf(buf, sizeof buf, "  %-10s %8s %9s %9s %9s %8s", "period", "bars", "market", "net", "rotated", "b/e bps");
+		snprintf(buf, sizeof buf, "  %-10s %8s %9s %9s %9s %8s", "period", "bars", "market", "net", "rotated",
+		         "b/e bps");
 		std::cout << buf << '\n';
 
 		for (size_t from = 0; from < log.size();)
@@ -140,8 +141,8 @@ namespace
 			trade_log part;
 			for (size_t i = from; i < to; i += 1)
 			{
-				part.add(log.time[i], log.price[i], log.position[i], log.gross[i], log.cost[i],
-					log.elapsed_ms[i], log.market_return[i], log.units[i]);
+				part.add(log.time[i], log.price[i], log.position[i], log.gross[i], log.cost[i], log.elapsed_ms[i],
+				         log.market_return[i], log.units[i]);
 			}
 
 			std::vector<metrics> rotations;
@@ -156,8 +157,8 @@ namespace
 			if (monthly) snprintf(label, sizeof label, "%04d-%02d", key[from] / 12, key[from] % 12 + 1);
 			else snprintf(label, sizeof label, "%04d", key[from]);
 			snprintf(buf, sizeof buf, "  %-10s %8lld %9.4f %9.4f %9.4f %s", label, static_cast<long long>(m.bars),
-				m.market_return, m.net_return, median_by_sharpe(rotations).net_return,
-				bps_cell(breakeven_cost_bps(m, slippage_bps)).c_str());
+			         m.market_return, m.net_return, median_by_sharpe(rotations).net_return,
+			         bps_cell(breakeven_cost_bps(m, slippage_bps)).c_str());
 			std::cout << buf << '\n';
 			from = to;
 		}
@@ -208,8 +209,8 @@ std::vector<fold> make_folds(const experiment_config& config, const int first_ba
 	return folds;
 }
 
-void train_on_fold(agent& learner, env& environment, const fold& f, const experiment_config& config,
-	run_writer* writer, int& episode_counter)
+void train_on_fold(agent& learner, env& environment, const fold& f, const experiment_config& config, run_writer* writer,
+                   int& episode_counter)
 {
 	if (!learner.learns()) return;
 
@@ -251,8 +252,7 @@ void train_on_fold(agent& learner, env& environment, const fold& f, const experi
 
 			if (writer && steps > 0)
 			{
-				writer->append_learning(episode_counter, total / steps,
-					learner.exploration(), learner.recent_loss());
+				writer->append_learning(episode_counter, total / steps, learner.exploration(), learner.recent_loss());
 			}
 		}
 
@@ -260,8 +260,8 @@ void train_on_fold(agent& learner, env& environment, const fold& f, const experi
 	}
 }
 
-void evaluate(agent& learner, env& environment, const bar_series& series,
-	const int start, const int end, trade_log& log)
+void evaluate(agent& learner, env& environment, const bar_series& series, const int start, const int end,
+              trade_log& log)
 {
 	if (end - start < 2) return;
 
@@ -275,28 +275,27 @@ void evaluate(agent& learner, env& environment, const bar_series& series,
 		const int action = learner.act(environment.state(), true);
 		environment.step(action, done);
 
-		log.add(series.bars[index].time, series.bars[index].close,
-			static_cast<int32_t>(action_to_position(action)),
-			environment.last_gross(), environment.last_cost(),
-			series.generic ? series.bars[index + 1].time - series.bars[index].time : 0,
-			environment.step_return(index), environment.last_units());
+		log.add(series.bars[index].time, series.bars[index].close, static_cast<int32_t>(action_to_position(action)),
+		        environment.last_gross(), environment.last_cost(),
+		        series.generic ? series.bars[index + 1].time - series.bars[index].time : 0,
+		        environment.step_return(index), environment.last_units());
 	}
 }
 
 int run_experiment(const experiment_config& config, std::string* error, std::string* directory)
 {
-	if (config.train_bars <= 0 || config.test_bars <= 1 || config.valid_bars < 0 ||
-		config.gap_bars < 0 || config.episode_bars <= 1 || config.epochs <= 0 ||
-		config.seeds <= 0 || config.seeds > 1000)
+	if (config.train_bars <= 0 || config.test_bars <= 1 || config.valid_bars < 0 || config.gap_bars < 0 ||
+	    config.episode_bars <= 1 || config.epochs <= 0 || config.seeds <= 0 || config.seeds > 1000)
 	{
 		if (error) *error = "invalid walk-forward windows, epochs or seed count";
 		return 2;
 	}
 	// A negative cost is a rebate and a negative penalty a bonus; neither is the
 	// cost model every reported return must carry.
-	const std::pair<const char*, xfloat> costs[] = { { "--cost-bps", config.cost_bps },
-		{ "--slippage-bps", config.slippage_bps }, { "--cost-activity", config.cost_activity },
-		{ "--hold-penalty", config.hold_penalty } };
+	const std::pair<const char*, xfloat> costs[] = {{"--cost-bps", config.cost_bps},
+	                                                {"--slippage-bps", config.slippage_bps},
+	                                                {"--cost-activity", config.cost_activity},
+	                                                {"--hold-penalty", config.hold_penalty}};
 	for (const auto& [flag, value] : costs)
 	{
 		if (!(value >= 0.0))
@@ -317,12 +316,11 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 	}
 
 	std::cout << "bars      " << series.bars.size() << " x " << series.interval_ms << "ms  "
-		<< format_time_ms(series.bars.front().time) << " .. "
-		<< format_time_ms(series.bars.back().time) << '\n';
+			  << format_time_ms(series.bars.front().time) << " .. " << format_time_ms(series.bars.back().time) << '\n';
 	if (series.generic)
-		std::cout << "market    " << series.symbol << " " << series.market.currency << ", "
-			<< series.market.calendar << ", " << series.market.price_basis << ", " << series.market.source << '\n'
-			<< "limits    no funding, borrow, dividends, contract rolls or short-sale constraints modelled\n";
+		std::cout << "market    " << series.symbol << " " << series.market.currency << ", " << series.market.calendar
+				  << ", " << series.market.price_basis << ", " << series.market.source << '\n'
+				  << "limits    no funding, borrow, dividends, contract rolls or short-sale constraints modelled\n";
 
 	const feature_matrix features = build_features(series);
 
@@ -342,32 +340,31 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 		return 2;
 	}
 
-	std::cout << "features  " << features.columns << " base + 3 position, warmup "
-		<< features.warmup << " bars\n";
-	std::cout << "folds     " << folds.size() << "  train " << config.train_bars
-		<< "  gap " << config.gap_bars;
+	std::cout << "features  " << features.columns << " base + 3 position, warmup " << features.warmup << " bars\n";
+	std::cout << "folds     " << folds.size() << "  train " << config.train_bars << "  gap " << config.gap_bars;
 	if (config.valid_bars > 0) std::cout << "  valid " << config.valid_bars;
 	std::cout << "  test " << config.test_bars << "\n\n";
 
-	const std::vector<std::string> baselines = { "flat", "long", "random", "crossover", "breakout" };
+	const std::vector<std::string> baselines = {"flat", "long", "random", "crossover", "breakout"};
 	std::map<std::string, variant_result> results;
 	std::map<std::string, variant_result> valid_results;
 
 	std::vector<xfloat> raw_returns(series.bars.size() - 1);
 	for (size_t i = 0; i + 1 < series.bars.size(); i += 1)
 	{
-		raw_returns[i] = series.generic
-			? std::log(series.bars[i + 1].close) - std::log(series.bars[i].close)
-			: std::log(series.bars[i + 1].close / series.bars[i].close);
+		raw_returns[i] = series.generic ? std::log(series.bars[i + 1].close) - std::log(series.bars[i].close)
+		                                : std::log(series.bars[i + 1].close / series.bars[i].close);
 	}
 
 	// The learner, once per seed, plus its controls. Seeds are trained side by
 	// side rather than one after another so the fold's ensemble can be scored on
 	// the same held-out window the individual seeds saw.
 	std::vector<xfloat> alt_costs;
-	for (const xfloat bps : config.cost_curve) if (bps != config.cost_bps) alt_costs.push_back(bps);
+	for (const xfloat bps : config.cost_curve)
+		if (bps != config.cost_bps) alt_costs.push_back(bps);
 
-	const auto make_env = [&](const xfloat bps) {
+	const auto make_env = [&](const xfloat bps)
+	{
 		env_config cfg = base_env;
 		cfg.cost_bps = bps;
 		return std::make_unique<env>(series, features, cfg);
@@ -379,8 +376,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 	{
 		auto state = std::make_unique<seed_state>();
 		state->seed = config.base_seed + static_cast<uint64_t>(seed_index) * 7919ull;
-		state->learner = make_agent(config.agent, features,
-			config.dqn, config.tabular, state->seed);
+		state->learner = make_agent(config.agent, features, config.dqn, config.tabular, state->seed);
 
 		if (!state->learner)
 		{
@@ -408,6 +404,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 	writer.write_metrics_header();
 
 	std::vector<agent*> members;
+	members.reserve(seeds.size());
 	for (const auto& state : seeds) members.push_back(state->learner.get());
 	ensemble_agent ensemble(members);
 
@@ -418,6 +415,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 	ensemble_control_env->set_return_override(&ensemble_shuffled);
 
 	std::vector<std::unique_ptr<env>> ensemble_alt_envs;
+	ensemble_alt_envs.reserve(alt_costs.size());
 	for (const xfloat bps : alt_costs) ensemble_alt_envs.push_back(make_env(bps));
 	std::vector<trade_log> ensemble_alt_logs(alt_costs.size());
 
@@ -432,16 +430,16 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 		for (size_t s = 0; s < seeds.size(); s += 1)
 		{
 			seed_state& state = *seeds[s];
-			train_on_fold(*state.learner, *state.environment, f, config,
-				s == 0 ? &writer : nullptr, state.episode_counter);
+			train_on_fold(*state.learner, *state.environment, f, config, s == 0 ? &writer : nullptr,
+			              state.episode_counter);
 
 			// The cost curve and the control must see the policy at the same
 			// stage of learning as the headline, so every variant is evaluated
 			// inside the fold loop rather than once at the end.
 			trade_log fold_log;
 			evaluate(*state.learner, *state.environment, series, f.test_start, f.test_end, fold_log);
-			writer.append_metrics(config.agent, static_cast<int>(state.seed), config.cost_bps,
-				static_cast<int>(i), compute_metrics(fold_log, series.interval_ms));
+			writer.append_metrics(config.agent, static_cast<int>(state.seed), config.cost_bps, static_cast<int>(i),
+			                      compute_metrics(fold_log, series.interval_ms));
 			append_log(state.log, fold_log);
 
 			// Parameters are chosen here; the test window is scored once and never
@@ -464,7 +462,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 		trade_log ensemble_fold;
 		evaluate(ensemble, *ensemble_env, series, f.test_start, f.test_end, ensemble_fold);
 		writer.append_metrics("ensemble", 0, config.cost_bps, static_cast<int>(i),
-			compute_metrics(ensemble_fold, series.interval_ms));
+		                      compute_metrics(ensemble_fold, series.interval_ms));
 		append_log(ensemble_log, ensemble_fold);
 
 		if (config.valid_bars > 0)
@@ -494,8 +492,8 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 		results[config.agent].per_seed.push_back(m);
 		writer.append_metrics(config.agent, static_cast<int>(state.seed), config.cost_bps, -1, m);
 
-		std::cout << "seed " << state.seed << "  net " << m.net_return
-			<< "  sharpe " << m.sharpe << "  trades " << m.trades << '\n';
+		std::cout << "seed " << state.seed << "  net " << m.net_return << "  sharpe " << m.sharpe << "  trades "
+				  << m.trades << '\n';
 
 		net_low = s == 0 ? m.net_return : std::min(net_low, m.net_return);
 		net_high = s == 0 ? m.net_return : std::max(net_high, m.net_return);
@@ -503,7 +501,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 		for (size_t c = 0; c < alt_costs.size(); c += 1)
 		{
 			writer.append_metrics(config.agent, static_cast<int>(state.seed), alt_costs[c], -1,
-				compute_metrics(state.alt_logs[c], series.interval_ms));
+			                      compute_metrics(state.alt_logs[c], series.interval_ms));
 		}
 
 		const metrics cm = compute_metrics(state.control_log, series.interval_ms);
@@ -538,7 +536,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 	for (size_t c = 0; c < alt_costs.size(); c += 1)
 	{
 		writer.append_metrics("ensemble", 0, alt_costs[c], -1,
-			compute_metrics(ensemble_alt_logs[c], series.interval_ms));
+		                      compute_metrics(ensemble_alt_logs[c], series.interval_ms));
 	}
 
 	// The saved policy is the first seed, chosen before any test window was
@@ -555,8 +553,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 	// Baselines do not learn, so one pass over the test windows is enough.
 	for (const std::string& name : baselines)
 	{
-		std::unique_ptr<agent> baseline = make_agent(name, features,
-			config.dqn, config.tabular, config.base_seed);
+		std::unique_ptr<agent> baseline = make_agent(name, features, config.dqn, config.tabular, config.base_seed);
 		if (!baseline) continue;
 
 		env environment(series, features, base_env);
@@ -613,7 +610,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 		// These keys and values keep the library's former name, libcmlp, on purpose:
 		// existing run manifests carry them and `verify` reads them back.
 		writer.set("dqn_numerics", DQN_NUMERICS);
-		writer.set("libcmlp_revision", PRICE_LIBMLP_REVISION);
+		writer.set("libcmlp_revision", PRICE_MLP_REVISION);
 		writer.set("dqn_model_format", "CMLP-v1-binary32");
 		writer.set("dqn_initialization", "libcmlp-He-hidden-Xavier-linear");
 		writer.set("dqn_seed_mapping", "mix64-xor-halves-zero-to-one-v1");
@@ -686,8 +683,7 @@ int run_experiment(const experiment_config& config, std::string* error, std::str
 
 	// The seed band is the noise floor. A difference smaller than it is not a
 	// result, whichever direction it points.
-	std::cout << "\nseed band  net " << net_low << " .. " << net_high
-		<< "  width " << (net_high - net_low) << '\n';
+	std::cout << "\nseed band  net " << net_low << " .. " << net_high << "  width " << (net_high - net_low) << '\n';
 
 	std::cout << "run        " << writer.directory() << '\n';
 

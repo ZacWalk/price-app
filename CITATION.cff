@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+title: "price-app"
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: "Zac"
+    family-names: "Walker"
+    alias: "ZacWalk"
+    website: "https://github.com/ZacWalk"
+repository-code: "https://github.com/ZacWalk/price-app"
+abstract: >-
+  price-app is an offline research bench that uses a multilayer perceptron in a
+  Deep Q-Network reinforcement learning agent to predict price action as a
+  short, flat or long position after each bar. Walk-forward experiments compare
+  those decisions with constant and rule baselines, shuffled and rotated
+  controls, and costs from 1 to 10 basis points, on generic OHLC/OHLCV data or
+  verified Binance archives. A command-line program imports, trains, evaluates
+  and verifies runs; a read-only viewer on libdesktop shows bars, positions and
+  equity, and serves them to agents over MCP.
+keywords:
+  - "reinforcement learning"
+  - "deep Q-network"
+  - "multilayer perceptron"
+  - "walk-forward evaluation"
+  - "price action"
+  - "backtesting"
+  - "Windows"
+  - "Linux"
+license: MIT

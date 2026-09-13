@@ -1,25 +1,34 @@
 {
   "schema": 1,
   "dependencies": {
-    "libmlp": {
-      "url": "https://github.com/ZacWalk/libmlp.git",
-      "commit": "ec2f26660ace265442bdc5f4abce74fcedc91494",
-      "method": "fetchcontent"
+    "libnncpu": {
+      "url": "https://github.com/ZacWalk/libnncpu.git",
+      "commit": "d7a407351c8ffeea102bd568eeccb123dd359267",
+      "method": "fetchcontent",
+      "sibling": "../libnncpu"
     },
     "libfindata": {
       "url": "https://github.com/ZacWalk/libfindata.git",
-      "commit": "0b89c6697a25fb35efa262894bce1f6e4de4d418",
-      "method": "fetchcontent"
+      "commit": "7f3a6abbc84b8f5e0f8ef34040a3cd89ffde10cb",
+      "method": "application",
+      "sibling": "../libfindata"
     },
     "libcandledb": {
       "url": "https://github.com/ZacWalk/libcandledb.git",
-      "commit": "5a63ebfd31ddc7753ec7fd1ac6817843ea05c50a",
-      "method": "fetchcontent"
+      "commit": "382bf24b0e88bd57180b03985f4c349198d277a1",
+      "method": "application",
+      "sibling": "../libcandledb"
     },
     "libdesktop": {
       "url": "https://github.com/ZacWalk/libdesktop.git",
-      "commit": "086bae5da750bfda946b2cbf3e131896a20c94e0",
-      "method": "fetchcontent"
+      "commit": "82a584241c3b817e4151fc4e879e2dfd3308b94c",
+      "method": "application",
+      "sibling": "../libdesktop"
+    },
+    "zlib": {
+      "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+      "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+      "method": "application"
     }
   }
 }

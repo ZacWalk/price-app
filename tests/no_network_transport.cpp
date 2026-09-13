@@ -8,4 +8,6 @@ extern "C" fg_status fg_transport_default(fg_transport*, fg_error* error)
 	return fg_fail(error, FG_INVALID, "DEFAULT_NETWORK_TRANSPORT_BLOCKED");
 }
 
-extern "C" void fg_transport_default_free(fg_transport*) {}
+extern "C" void fg_transport_default_free(fg_transport*)
+{
+}

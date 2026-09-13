@@ -1,5 +1,6 @@
 #include "mlp_adapter.h"
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -14,10 +15,17 @@ void require(bool ok, const char* label)
 	++checks;
 	if (!ok) throw std::runtime_error(label);
 }
-template<class F> void rejects(F&& operation, const char* label)
+template <class F> void rejects(F&& operation, const char* label)
 {
 	bool rejected = false;
-	try { operation(); } catch (const std::exception&) { rejected = true; }
+	try
+	{
+		operation();
+	}
+	catch (const std::exception&)
+	{
+		rejected = true;
+	}
 	require(rejected, label);
 }
 
@@ -26,7 +34,7 @@ int main(int argc, char** argv)
 	try
 	{
 		const auto root = fs::path(argc > 1 ? argv[1] : "build/test-artifacts") /
-			std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+		                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 		fs::create_directories(root);
 		require(sizeof(xfloat) == 8, "experiment precision remains binary64");
 		for (uint64_t seed : std::vector<uint64_t>{0, 1, 7, UINT64_C(0x100000007), UINT64_MAX})
@@ -38,9 +46,8 @@ int main(int argc, char** argv)
 			require(a.forward({0.25, -2}) == b.forward({0.25, -2}), "same seed exact output");
 		}
 		require(dqn_network::network_seed(7) != dqn_network::network_seed(0x100000007ull), "seed upper half used");
-		for (double invalid : {std::numeric_limits<double>::infinity(),
-			std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::max(),
-			std::numeric_limits<double>::denorm_min()})
+		for (double invalid : {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN(),
+		                       std::numeric_limits<double>::max(), std::numeric_limits<double>::denorm_min()})
 			rejects([&] { dqn_network::checked_float(invalid); }, "checked float conversion");
 		require(dqn_network::checked_float(1.25) == 1.25f, "exact representable conversion");
 		dqn_network model, target;
@@ -62,7 +69,8 @@ int main(int argc, char** argv)
 
 		int layers[] = {2, 8, 3};
 		mlp_config reference_config = mlp_default_config();
-		reference_config.layers = layers; reference_config.layer_count = 3;
+		reference_config.layers = layers;
+		reference_config.layer_count = 3;
 		reference_config.hidden_activation = MLP_RELU;
 		reference_config.output_activation = MLP_LINEAR;
 		reference_config.optimizer = MLP_ADAM;
@@ -74,6 +82,7 @@ int main(int argc, char** argv)
 		std::unique_ptr<mlp_model, decltype(&mlp_destroy)> reference(raw, mlp_destroy);
 		std::vector<double> batch{0.25, -2, 4, 1}, gradient{100, -500, 800, 1, -300, 2000};
 		std::vector<float> batch32;
+		batch32.reserve(batch.size());
 		for (const auto value : batch) batch32.push_back(dqn_network::checked_float(value));
 		const auto large_gradient = gradient;
 		std::vector<float> gradient32(gradient.size());
@@ -118,13 +127,19 @@ int main(int argc, char** argv)
 		}
 		require(loaded.forward(input) == model.forward(input), "checkpoint Adam state resumes exactly");
 		const auto legacy = (root / "legacy.bin").string();
-		{ std::ofstream file(legacy, std::ios::binary); file << "SPQN\1\0\0\0"; }
+		{
+			std::ofstream file(legacy, std::ios::binary);
+			file.write("SPQN\1", 5);
+		}
 		const auto before = loaded.forward(input);
 		rejects([&] { loaded.load(legacy); }, "legacy checkpoint explicit rejection");
 		require(loaded.forward(input) == before && fs::file_size(legacy) == 5, "legacy file/model unchanged");
 		const auto corrupt = (root / "corrupt.bin").string();
 		fs::copy_file(checkpoint, corrupt);
-		{ std::fstream file(corrupt, std::ios::binary | std::ios::in | std::ios::out); file.put('X'); }
+		{
+			std::fstream file(corrupt, std::ios::binary | std::ios::in | std::ios::out);
+			file.put('X');
+		}
 		rejects([&] { loaded.load(corrupt); }, "corrupt checkpoint rejection");
 		require(loaded.forward(input) == before, "failed load transactional");
 		std::cout << checks << " network checks passed\n";

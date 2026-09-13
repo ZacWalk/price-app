@@ -11,7 +11,7 @@
 
 namespace
 {
-	constexpr int DISTANCE_HALF_BUCKETS = 4;   // so 2*K+1 buckets, the ends open
+	constexpr int DISTANCE_HALF_BUCKETS = 4; // so 2*K+1 buckets, the ends open
 
 	struct bucket
 	{
@@ -36,10 +36,7 @@ namespace
 			return variance > 0.0 ? std::sqrt(variance) : 0.0;
 		}
 
-		xfloat standard_error() const
-		{
-			return n > 1 ? sd() / std::sqrt(static_cast<xfloat>(n)) : 0.0;
-		}
+		xfloat standard_error() const { return n > 1 ? sd() / std::sqrt(static_cast<xfloat>(n)) : 0.0; }
 
 		xfloat t_stat() const
 		{
@@ -61,8 +58,8 @@ namespace
 	// scan, because a handful of samples produces a meaningless t.
 	constexpr int64_t MIN_BUCKET = 200;
 
-	std::vector<bucket> accumulate(const grouping& group, const std::vector<xfloat>& values,
-		const size_t from, const size_t to)
+	std::vector<bucket> accumulate(const grouping& group, const std::vector<xfloat>& values, const size_t from,
+	                               const size_t to)
 	{
 		std::vector<bucket> out(group.labels.size());
 
@@ -98,8 +95,8 @@ namespace
 	// exchangeable, but bucket membership persists for hours and volatility
 	// clusters, so a bar-level null is far too narrow and calls almost
 	// everything significant.
-	std::vector<xfloat> null_thresholds(const std::vector<const grouping*>& groups,
-		const std::vector<xfloat>& values, const int shuffles, const int block, const uint64_t seed)
+	std::vector<xfloat> null_thresholds(const std::vector<const grouping*>& groups, const std::vector<xfloat>& values,
+	                                    const int shuffles, const int block, const uint64_t seed)
 	{
 		rng generator(seed);
 		const size_t n = values.size();
@@ -124,11 +121,11 @@ namespace
 			for (size_t b = 0; b < count; b += 1)
 			{
 				std::copy_n(values.begin() + static_cast<ptrdiff_t>(order[b] * width), width,
-					permuted.begin() + static_cast<ptrdiff_t>(b * width));
+				            permuted.begin() + static_cast<ptrdiff_t>(b * width));
 			}
 
 			std::copy(values.begin() + static_cast<ptrdiff_t>(count * width), values.end(),
-				permuted.begin() + static_cast<ptrdiff_t>(count * width));
+			          permuted.begin() + static_cast<ptrdiff_t>(count * width));
 
 			for (size_t g = 0; g < groups.size(); g += 1)
 			{
@@ -145,7 +142,7 @@ namespace
 			std::vector<xfloat>& m = maxima[g];
 			const xfloat observed = max_abs_t(accumulate(*groups[g], values, 0, n));
 			const bool moved = std::any_of(m.begin(), m.end(), [&](const xfloat v)
-				{ return std::abs(v - observed) > 1e-9 * std::max<xfloat>(1.0, observed); });
+			{ return std::abs(v - observed) > 1e-9 * std::max<xfloat>(1.0, observed); });
 			std::sort(m.begin(), m.end());
 			thresholds.push_back(moved ? m[static_cast<size_t>(static_cast<double>(m.size()) * 0.95)] : std::nan(""));
 		}
@@ -187,9 +184,8 @@ namespace
 		return out;
 	}
 
-	void report(const grouping& group, const std::vector<xfloat>& values,
-		const std::vector<int8_t>& side, const xfloat threshold, const xfloat cost_bps,
-		const char* statistic)
+	void report(const grouping& group, const std::vector<xfloat>& values, const std::vector<int8_t>& side,
+	            const xfloat threshold, const xfloat cost_bps, const char* statistic)
 	{
 		const size_t total = values.size();
 		const size_t half = total / 2;
@@ -220,38 +216,29 @@ namespace
 			const xfloat need = std::abs(bps) > 1e-9 ? cost_bps / std::abs(bps) : 1e9;
 			const bool real = std::abs(f.t_stat()) > threshold && f.n >= MIN_BUCKET;
 
-			printf("  %-14s %7lld %7.3f  %7.3f  %6.2f  %7.3f  %7.3f %8.1f %7.0f%s\n",
-				group.labels[b].c_str(),
-				static_cast<long long>(f.n),
-				bps,
-				f.standard_error() * 10000.0,
-				f.t_stat(),
-				first[b].mean() * 10000.0,
-				second[b].mean() * 10000.0,
-				runs[b],
-				need,
-				real && runs[b] > need ? "  PAYS" : "");
+			printf("  %-14s %7lld %7.3f  %7.3f  %6.2f  %7.3f  %7.3f %8.1f %7.0f%s\n", group.labels[b].c_str(),
+			       static_cast<long long>(f.n), bps, f.standard_error() * 10000.0, f.t_stat(),
+			       first[b].mean() * 10000.0, second[b].mean() * 10000.0, runs[b], need,
+			       real && runs[b] > need ? "  PAYS" : "");
 		}
 
 		// The permutation null preserves the pooled mean, so it can only find a
 		// difference between buckets. Whether the whole sample sits away from
 		// zero is a separate question, so it gets its own line.
-		printf("  %-14s %7lld %7.3f  %7.3f  %6.2f\n", "ALL",
-			static_cast<long long>(pooled.n), pooled.mean() * 10000.0,
-			pooled.standard_error() * 10000.0, pooled.t_stat());
+		printf("  %-14s %7lld %7.3f  %7.3f  %6.2f\n", "ALL", static_cast<long long>(pooled.n), pooled.mean() * 10000.0,
+		       pooled.standard_error() * 10000.0, pooled.t_stat());
 		const xfloat observed = max_abs_t(full);
 
 		if (std::isnan(threshold))
 		{
 			printf("  largest |t| %.2f  ->  UNTESTED: the block shuffle never moved it; whole-day blocks keep\n"
-				"  every bar's hour and fewer than two blocks keep everything, so pass a --block of part of a day\n",
-				observed);
+			       "  every bar's hour and fewer than two blocks keep everything, so pass a --block of part of a day\n",
+			       observed);
 			return;
 		}
 
-		printf("  largest |t| %.2f against a shuffled 95%% of %.2f  ->  %s\n",
-			observed, threshold,
-			observed > threshold ? "SURVIVES the permutation test" : "no better than chance");
+		printf("  largest |t| %.2f against a shuffled 95%% of %.2f  ->  %s\n", observed, threshold,
+		       observed > threshold ? "SURVIVES the permutation test" : "no better than chance");
 	}
 
 	int distance_bucket(const xfloat distance, const xfloat width, const int half)
@@ -286,7 +273,9 @@ int run_patterns(const patterns_config& config, std::string* error)
 	if (!read_bars(config.bars_path, series, error)) return 2;
 	if (series.generic && config.block == 0)
 	{
-		if (error) *error = "OHLCV patterns require an explicit --block in observed bars; a session is not necessarily 24 hours";
+		if (error)
+			*error =
+				"OHLCV patterns require an explicit --block in observed bars; a session is not necessarily 24 hours";
 		return 2;
 	}
 
@@ -299,8 +288,7 @@ int run_patterns(const patterns_config& config, std::string* error)
 	const size_t count = series.bars.size();
 
 	std::cout << "bars      " << count << " x " << series.interval_ms << "ms  "
-		<< format_time_ms(series.bars.front().time) << " .. "
-		<< format_time_ms(series.bars.back().time) << "\n";
+			  << format_time_ms(series.bars.front().time) << " .. " << format_time_ms(series.bars.back().time) << "\n";
 
 	// Everything below is streamed in bar order, so no statistic can read a bar
 	// later than the one it is attributed to.
@@ -308,19 +296,35 @@ int run_patterns(const patterns_config& config, std::string* error)
 	std::vector<expanding_stats> hourly_activity(24);
 
 	std::vector<xfloat> returns;
-	std::vector<xfloat> momentum;   // payoff of holding the previous bar's direction
+	std::vector<xfloat> momentum; // payoff of holding the previous bar's direction
 	std::vector<int8_t> drift_side;
 	std::vector<int8_t> momentum_side;
-	grouping hour{ "by hour of day (UTC)", {}, {} };
-	grouping weekday{ "by day of week", {}, {} };
-	grouping to_high{ "by distance to previous day high (previous day ranges)", distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS), {} };
-	grouping to_low{ "by distance to previous day low (previous day ranges)", distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS), {} };
-	grouping to_close{ "by distance to previous day close (previous day ranges)", distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS), {} };
-	grouping in_range{ "by position in the previous day range (0 = low, 1 = high)", distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS), {} };
-	grouping surprise{ "by activity against this hour's own norm (log ratio)", distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS), {} };
-	grouping trade_size{ "by average trade size against its norm (log ratio)", distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS), {} };
-	grouping vwap_side{ "by close against the bar's own vwap (bar ranges)", distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS), {} };
-	grouping impact{ "by price impact per unit volume against its norm (log ratio)", distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS), {} };
+	grouping hour{"by hour of day (UTC)", {}, {}};
+	grouping weekday{"by day of week", {}, {}};
+	grouping to_high{"by distance to previous day high (previous day ranges)",
+	                 distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS),
+	                 {}};
+	grouping to_low{"by distance to previous day low (previous day ranges)",
+	                distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS),
+	                {}};
+	grouping to_close{"by distance to previous day close (previous day ranges)",
+	                  distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS),
+	                  {}};
+	grouping in_range{"by position in the previous day range (0 = low, 1 = high)",
+	                  distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS),
+	                  {}};
+	grouping surprise{"by activity against this hour's own norm (log ratio)",
+	                  distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS),
+	                  {}};
+	grouping trade_size{"by average trade size against its norm (log ratio)",
+	                    distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS),
+	                    {}};
+	grouping vwap_side{"by close against the bar's own vwap (bar ranges)",
+	                   distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS),
+	                   {}};
+	grouping impact{"by price impact per unit volume against its norm (log ratio)",
+	                distance_labels(config.bucket_width, DISTANCE_HALF_BUCKETS),
+	                {}};
 	if (series.generic)
 	{
 		to_high.name = "by distance to previous session high (previous session ranges)";
@@ -340,7 +344,7 @@ int run_patterns(const patterns_config& config, std::string* error)
 		hour.labels.emplace_back(buffer);
 	}
 
-	for (const char* day : { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" })
+	for (const char* day : {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"})
 	{
 		weekday.labels.emplace_back(day);
 	}
@@ -379,18 +383,22 @@ int run_patterns(const patterns_config& config, std::string* error)
 
 		const int64_t day = b.time / 86400000;
 		hour.index.push_back(h);
-		weekday.index.push_back(static_cast<int>((day + 3) % 7));   // epoch day 0 was a Thursday
+		weekday.index.push_back(static_cast<int>((day + 3) % 7)); // epoch day 0 was a Thursday
 
-		to_high.index.push_back(distance_bucket((b.close - levels.previous_high()) / span, config.bucket_width, DISTANCE_HALF_BUCKETS));
-		to_low.index.push_back(distance_bucket((b.close - levels.previous_low()) / span, config.bucket_width, DISTANCE_HALF_BUCKETS));
-		to_close.index.push_back(distance_bucket((b.close - levels.previous_close()) / span, config.bucket_width, DISTANCE_HALF_BUCKETS));
-		in_range.index.push_back(distance_bucket((b.close - levels.previous_low()) / span - 0.5, config.bucket_width, DISTANCE_HALF_BUCKETS));
+		to_high.index.push_back(
+			distance_bucket((b.close - levels.previous_high()) / span, config.bucket_width, DISTANCE_HALF_BUCKETS));
+		to_low.index.push_back(
+			distance_bucket((b.close - levels.previous_low()) / span, config.bucket_width, DISTANCE_HALF_BUCKETS));
+		to_close.index.push_back(
+			distance_bucket((b.close - levels.previous_close()) / span, config.bucket_width, DISTANCE_HALF_BUCKETS));
+		in_range.index.push_back(distance_bucket((b.close - levels.previous_low()) / span - 0.5, config.bucket_width,
+		                                         DISTANCE_HALF_BUCKETS));
 
 		// The norm is built only from earlier days, so this is a surprise the
 		// agent could actually have known about at the time.
-		surprise.index.push_back(seen > 50 && norm > 0.0
-			? distance_bucket(std::log((b.trades + 1.0) / (norm + 1.0)), config.bucket_width, DISTANCE_HALF_BUCKETS)
-			: -1);
+		surprise.index.push_back(seen > 50 && norm > 0.0 ? distance_bucket(std::log((b.trades + 1.0) / (norm + 1.0)),
+		                                                                   config.bucket_width, DISTANCE_HALF_BUCKETS)
+		                                                 : -1);
 
 		// Participant proxies. Average trade size separates institutional from
 		// retail flow; close against the bar's own vwap says which side was
@@ -398,22 +406,25 @@ int run_patterns(const patterns_config& config, std::string* error)
 		// stands in for how much market maker capacity is present.
 		const xfloat size = b.trades > 0 ? b.volume / b.trades : 0.0;
 		const xfloat log_size = size > 0.0 ? std::log(size) : 0.0;
-		trade_size.index.push_back(size > 0.0 && size_norm.count() > 500
-			? distance_bucket(log_size - size_norm.mean(), config.bucket_width, DISTANCE_HALF_BUCKETS)
-			: -1);
+		trade_size.index.push_back(
+			size > 0.0 && size_norm.count() > 500
+				? distance_bucket(log_size - size_norm.mean(), config.bucket_width, DISTANCE_HALF_BUCKETS)
+				: -1);
 		if (size > 0.0) size_norm.push(log_size);
 
 		const xfloat bar_range = b.high - b.low;
 		const xfloat vwap = b.volume > 0.0 ? b.quote / b.volume : 0.0;
-		vwap_side.index.push_back(bar_range > 0.0 && vwap > 0.0
-			? distance_bucket((b.close - vwap) / bar_range, config.bucket_width, DISTANCE_HALF_BUCKETS)
-			: -1);
+		vwap_side.index.push_back(
+			bar_range > 0.0 && vwap > 0.0
+				? distance_bucket((b.close - vwap) / bar_range, config.bucket_width, DISTANCE_HALF_BUCKETS)
+				: -1);
 
 		const xfloat behind_abs = std::abs(behind);
 		const xfloat depth = b.volume > 0.0 ? std::log((behind_abs + 1e-9) / std::sqrt(b.volume)) : 0.0;
-		impact.index.push_back(b.volume > 0.0 && impact_norm.count() > 500
-			? distance_bucket(depth - impact_norm.mean(), config.bucket_width, DISTANCE_HALF_BUCKETS)
-			: -1);
+		impact.index.push_back(
+			b.volume > 0.0 && impact_norm.count() > 500
+				? distance_bucket(depth - impact_norm.mean(), config.bucket_width, DISTANCE_HALF_BUCKETS)
+				: -1);
 		if (b.volume > 0.0) impact_norm.push(depth);
 	}
 
@@ -430,24 +441,29 @@ int run_patterns(const patterns_config& config, std::string* error)
 	std::cout << "          trend, negative is reversion, and either is tradeable\n";
 
 	const std::vector<const grouping*> groups = series.generic
-		? std::vector<const grouping*>{ &to_high, &to_low, &to_close, &in_range }
-		: std::vector<const grouping*>{ &hour, &weekday, &to_high, &to_low, &to_close,
-			&in_range, &surprise, &trade_size, &vwap_side, &impact };
+	                                                ? std::vector<const grouping*>{&to_high, &to_low, &to_close,
+	                                                                               &in_range}
+	                                                : std::vector<const grouping*>{&hour,     &weekday,    &to_high,
+	                                                                               &to_low,   &to_close,   &in_range,
+	                                                                               &surprise, &trade_size, &vwap_side,
+	                                                                               &impact};
 
-	const int block = config.block > 0
-		? config.block
-		: static_cast<int>(86400000 / (series.interval_ms > 0 ? series.interval_ms : 1));
+	const int block = config.block > 0 ? config.block
+	                                   : static_cast<int>(86400000 / (series.interval_ms > 0 ? series.interval_ms : 1));
 	std::cout << "block     " << block << " bars per permutation block\n";
 
 	const std::vector<xfloat> drift_null = null_thresholds(groups, returns, config.shuffles, block, config.seed);
-	for (size_t g = 0; g < groups.size(); g += 1) report(*groups[g], returns, drift_side, drift_null[g], config.cost_bps, "drift");
+	for (size_t g = 0; g < groups.size(); g += 1)
+		report(*groups[g], returns, drift_side, drift_null[g], config.cost_bps, "drift");
 
-	const std::vector<xfloat> momentum_null = null_thresholds(groups, momentum, config.shuffles, block, config.seed + 1);
-	for (size_t g = 0; g < groups.size(); g += 1) report(*groups[g], momentum, momentum_side, momentum_null[g], config.cost_bps, "momentum");
+	const std::vector<xfloat> momentum_null = null_thresholds(groups, momentum, config.shuffles, block,
+	                                                          config.seed + 1);
+	for (size_t g = 0; g < groups.size(); g += 1)
+		report(*groups[g], momentum, momentum_side, momentum_null[g], config.cost_bps, "momentum");
 
 	std::cout << "\nhold is how long the implied position lasts, need is how many bars it must be\n"
-		<< "held to cover a " << config.cost_bps << " bps round trip. PAYS needs hold > need AND a t\n"
-		<< "beyond the permutation threshold. Significance without persistence is not an edge.\n";
+			  << "held to cover a " << config.cost_bps << " bps round trip. PAYS needs hold > need AND a t\n"
+			  << "beyond the permutation threshold. Significance without persistence is not an edge.\n";
 
 	return 0;
 }

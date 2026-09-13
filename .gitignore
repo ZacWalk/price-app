@@ -3,18 +3,8 @@ build/
 exe/
 intermediate/
 .vs/
-*.exe
-*.pdb
-*.ilk
-*.obj
-*.res
-*.tlog
-*.user
-debug_trace.log
-tmp/
-.dd/state/
+/tmp/
 CMakeUserPresets.json
-vcpkg_installed/
 
 # Data and results
 data/

@@ -36,19 +36,21 @@ namespace
 		{
 #ifdef _WIN32
 			value_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-				reservation ? OPEN_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-			if (value_ == INVALID_HANDLE_VALUE) io_error(reservation ? "destination reservation unavailable" : "exclusive stage creation failed");
+			                     reservation ? OPEN_ALWAYS : CREATE_NEW,
+			                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+			if (value_ == INVALID_HANDLE_VALUE)
+				io_error(reservation ? "destination reservation unavailable" : "exclusive stage creation failed");
 			BY_HANDLE_FILE_INFORMATION info{};
 			if (!GetFileInformationByHandle(value_, &info) ||
-				(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+			    (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
 			{
 				close();
 				throw std::runtime_error("publication files must be regular files, not links");
 			}
 #else
-			value_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW |
-				(reservation ? 0 : O_EXCL), 0600);
-			if (value_ < 0) io_error(reservation ? "destination reservation unavailable" : "exclusive stage creation failed");
+			value_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | (reservation ? 0 : O_EXCL), 0600);
+			if (value_ < 0)
+				io_error(reservation ? "destination reservation unavailable" : "exclusive stage creation failed");
 			struct stat info{};
 			if (::fstat(value_, &info) != 0 || !S_ISREG(info.st_mode))
 			{
@@ -121,10 +123,8 @@ namespace
 #else
 		// Atomic destination creation: unlike POSIX rename, link never replaces
 		// an existing entry. A crash between link/unlink only leaves both names.
-		if (::link(source.c_str(), destination.c_str()) != 0)
-			io_error("no-replace publication link failed");
-		if (::unlink(source.c_str()) != 0)
-			io_error("publication source unlink failed (both names preserved)");
+		if (::link(source.c_str(), destination.c_str()) != 0) io_error("no-replace publication link failed");
+		if (::unlink(source.c_str()) != 0) io_error("publication source unlink failed (both names preserved)");
 #endif
 	}
 
@@ -134,8 +134,8 @@ namespace
 	}
 }
 
-void publish_download(const fs::path& destination, const char* bytes, size_t size,
-	bool force, publication_observer observer, void* context)
+void publish_download(const fs::path& destination, const char* bytes, size_t size, bool force,
+                      publication_observer observer, void* context)
 {
 	if (!bytes && size) throw std::invalid_argument("null publication data");
 	const fs::path path = fs::canonical(destination.parent_path()) / destination.filename();
@@ -143,7 +143,10 @@ void publish_download(const fs::path& destination, const char* bytes, size_t siz
 	const fs::path previous = path.string() + ".previous";
 	// Never unlink this inode: persistent lock names prevent lock-splitting races.
 	native_file reservation(path.string() + ".lock", true);
-	const auto notify = [&](publication_phase phase) { if (observer) observer(context, phase); };
+	const auto notify = [&](publication_phase phase)
+	{
+		if (observer) observer(context, phase);
+	};
 	notify(publication_phase::reserved);
 
 	const bool replacing = occupied(path);
@@ -164,7 +167,7 @@ void publish_download(const fs::path& destination, const char* bytes, size_t siz
 	}
 	catch (const std::system_error& error)
 	{
-		throw std::runtime_error(std::string(error.what()) + "; staged data retained at " +
-			stage.string() + (replacing ? "; original retained at " + previous.string() : ""));
+		throw std::runtime_error(std::string(error.what()) + "; staged data retained at " + stage.string() +
+		                         (replacing ? "; original retained at " + previous.string() : ""));
 	}
 }

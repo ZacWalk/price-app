@@ -38,7 +38,10 @@ public:
 	static float checked_float(xfloat value);
 
 private:
-	struct deleter { void operator()(mlp_model* value) const { mlp_destroy(value); } };
+	struct deleter
+	{
+		void operator()(mlp_model* value) const { mlp_destroy(value); }
+	};
 	std::unique_ptr<mlp_model, deleter> model_;
 	std::vector<float> inputs_, outputs_, gradients_;
 	std::vector<xfloat> result_;

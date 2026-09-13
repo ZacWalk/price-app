@@ -24,12 +24,12 @@ from ETHUSDT/BTCUSDT perpetuals.
 | [experiments](../src/experiment.h) | Walk-forward windows, baselines, controls and artifacts. |
 | [patterns](../src/patterns.h) | Bucket studies with permutation and persistence/cost screens. |
 
-libmlp owns neural math; libfindata owns neutral transport/parsing utilities;
-the application's C11 `binance_acquisition` target owns Binance acquisition;
-libcandledb is used only by
-the storage comparison; libdesktop belongs only to the viewer. Full revisions
-are recorded in [the dependency manifest](../cmake/dd-dependencies.json).
-The CLI never links libdesktop, and Linux does not configure it.
+libnncpu's mlp library owns neural math; libfindata owns neutral transport/parsing
+utilities; the application's C11 `binance_acquisition` target owns Binance
+acquisition; libcandledb is used only by the storage comparison; libdesktop
+belongs only to the viewer. Full revisions are recorded in
+[the dependency manifest](../cmake/dd-dependencies.json). The CLI never links
+libdesktop.
 
 The viewer never trains, evaluates or writes. Opening a result cannot change
 it. All market acquisition is explicit through `cli download`; experiments,
@@ -117,9 +117,12 @@ that they satisfy that modelling contract.
 
 The app-owned [Binance provider](../src/binance/fg_binance.h) downloads ZIPs and
 mandatory SHA256 sidecars and validates archive members/limits/CSV schemas.
-It uses public libfindata transport/parsing/date helpers, OpenSSL for digest
-verification and libarchive for bounded in-memory extraction. The application
-then publishes under per-destination OS locks.
+It uses public libfindata transport/parsing/date helpers, the system's SHA-256
+(Windows' BCrypt, OpenSSL's libcrypto on Linux) for digest verification, and
+zlib for bounded in-memory inflation. Its own ZIP reader accepts one stored or
+deflated member, ZIP64 included, only when the end record, central directory,
+local header and any data descriptor agree, and the bytes match the recorded
+size and CRC. The application then publishes under per-destination OS locks.
 Explicit fixtures never fall back to the network. Missing checksums fail even
 with `--skip-missing`. Forced downloads retain `.previous`; failures preserve
 staging/backup evidence, and live `.lock` anchors must not be removed.
@@ -221,14 +224,23 @@ is justified. Seeds are trained side by side; seed 0 is the fixed saved-policy
 choice, not a seed selected on test performance.
 
 Features, rewards, replay and metrics are binary64. The DQN uses a move-only
-libmlp adapter with finite/range/underflow-checked binary32 conversions.
-Its contract is `cmlp-f32-scalar-he-splitmix64-v1`: scalar kernels, He/Xavier
-initialisation, deterministic nonzero seed mapping and Adam with global norm
-clip 10. libmlp checkpoints retain optimiser state. SPQN checkpoints and
-incompatible library revisions are explicitly rejected. Run manifests record
-the contract with `dqn_model_format=CMLP-v1-binary32` and `libcmlp_revision`;
-these keep the library's former name, libcmlp, on purpose, so existing runs
-still read back.
+adapter over libnncpu's mlp library with finite/range/underflow-checked binary32
+conversions. Its contract is `cmlp-f32-scalar-he-splitmix64-v1`: scalar kernels,
+He/Xavier initialisation, deterministic nonzero seed mapping and Adam with
+global norm clip 10. `mlp_backward` sums the samples' gradients; `mlp_step`
+takes their mean over every sample since the last step, clips its global L2
+norm, then applies Adam. Its checkpoints (magic `CMLP` v1, with a CRC-32)
+retain optimiser state. SPQN checkpoints and incompatible library revisions are
+explicitly rejected. Run manifests record the contract with
+`dqn_model_format=CMLP-v1-binary32` and `libcmlp_revision`, the pinned libnncpu
+revision; these keep the library's former name, libcmlp, on purpose, so
+existing runs still read back.
+
+DQN runs and `weights.bin` checkpoints made before libnncpu, with the original
+libmlp library, which is no longer available, neither load nor reproduce bit
+for bit: their `libcmlp_revision` names that library, so `verify` refuses them
+(exit 2) rather than rerunning them under another implementation. Rule and
+tabular runs are unaffected.
 
 ## 5. Evaluation
 
@@ -341,30 +353,39 @@ recompute them.
 
 The libdesktop viewer draws price, position bands, equity and an overview strip.
 Drag to pan, wheel to zoom, shift-wheel to scroll, and use the mini-map or
-Home/End/arrow keys to navigate. It uses per-monitor DPI and a cached bitmap
-overview, with no direct Win32 calls.
+Home/End/arrow keys to navigate. It is a `ui::shell` application on Windows and
+Linux: the chart is one element, drawn as pixels into a picture, labelled over
+it, and scaled with the window's DPI, with a cached overview and no system calls
+of its own.
 
 Equity rows join to bars by **exact timestamps**, not arithmetic slot indices.
 The generic readout includes currency, calendar and price basis and preserves
 small-price visibility. Missing bars, missing runs and invalid options produce
-visible diagnostics. `--offscreen` paints without opening a desktop window.
+visible diagnostics. `--offscreen` paints without opening a desktop window,
+reports what it painted and exits. `-mcp` serves the window to an agent
+([mcp.md](mcp.md)): what it shows, the loaded bars with the run's positions and
+equity, and a chosen range of bars, all read-only.
 
 ## 9. Build and validation
 
-Use the immutable dd driver and [README quickstart](../README.md#build-and-test).
-Project build/command declarations live outside the upstream runtime. Release
-keeps `/fp:precise` and `/arch:AVX2`; there is no nondeterministic RNG path.
+[README](../README.md#building-and-testing) gives the commands. Release keeps
+`/fp:precise` and `/arch:AVX2`, and GCC never contracts or reorders floating
+point; there is no nondeterministic RNG path.
 
-`.\dd.ps1 test --label price --non-interactive` builds and tests both
-configurations. Windows has ten suites: network, market contract, generic
-predictor, publication, acquisition, legacy agents/causality, dd adoption,
-storage and two offscreen viewer suites. Linux has the eight non-viewer suites.
-Fixtures and outputs stay under isolated project-local test artifacts.
+`.\dd.ps1 test` (`./dd test` on Linux) builds and tests both configurations:
+network, market contract, generic predictor, publication, acquisition, legacy
+agents/causality, the Binance provider, storage, two offscreen viewer suites
+and the viewer's two agent-session suites. Fixtures and outputs stay under
+isolated project-local test artifacts; nothing reaches the network.
 
 Checks cover malformed/gapped inputs, optional volume, session rollover,
 schema/metadata tampering, terminal costs, deterministic agents, cost curves,
 exact legacy baselines, prefix audits and exact viewer alignment. Controlled
 faults must fail before their corresponding checks are accepted as evidence.
+
+The DQN's recorded `libcmlp_revision` is the pinned libnncpu commit. A build
+from a sibling checkout (`DD_SIBLINGS`, on by default) compiles whatever that
+checkout holds, so runs meant as a record are made with `-DDD_SIBLINGS=OFF`.
 
 ## 10. Scope limits
 

@@ -40,10 +40,7 @@ private:
 class rolling_sum
 {
 public:
-	explicit rolling_sum(const int window) : window_(window < 1 ? 1 : window)
-	{
-		buffer_.assign(window_, 0.0);
-	}
+	explicit rolling_sum(const int window) : window_(window < 1 ? 1 : window) { buffer_.assign(window_, 0.0); }
 
 	xfloat push(const xfloat x)
 	{
@@ -99,10 +96,7 @@ private:
 class history
 {
 public:
-	explicit history(const int depth) : depth_(depth < 1 ? 1 : depth)
-	{
-		buffer_.assign(depth_ + 1, 0.0);
-	}
+	explicit history(const int depth) : depth_(depth < 1 ? 1 : depth) { buffer_.assign(depth_ + 1, 0.0); }
 
 	void push(const xfloat x)
 	{
@@ -133,10 +127,7 @@ private:
 class daily_levels
 {
 public:
-	void push(const bar& b)
-	{
-		push(b, b.time / 86400000);
-	}
+	void push(const bar& b) { push(b, b.time / 86400000); }
 
 	void push(const bar& b, const int64_t day)
 	{
@@ -207,10 +198,10 @@ private:
 struct feature_matrix
 {
 	int columns = 0;
-	int warmup = 0;               // rows before this index are not usable
+	int warmup = 0; // rows before this index are not usable
 	std::string profile;
 	std::vector<std::string> names;
-	std::vector<xfloat> data;     // row-major, columns wide
+	std::vector<xfloat> data; // row-major, columns wide
 
 	const xfloat* row(const size_t i) const { return &data[i * columns]; }
 	size_t rows() const { return columns > 0 ? data.size() / columns : 0; }

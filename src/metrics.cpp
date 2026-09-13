@@ -17,7 +17,7 @@ void trade_log::clear()
 }
 
 void trade_log::add(const int64_t t, const xfloat p, const int32_t pos, const xfloat g, const xfloat c,
-	const int64_t elapsed, const xfloat underlying_return, const xfloat cost_units)
+                    const int64_t elapsed, const xfloat underlying_return, const xfloat cost_units)
 {
 	const xfloat previous = equity.empty() ? 0.0 : equity.back();
 	time.push_back(t);
@@ -54,20 +54,32 @@ metrics compute_metrics(const trade_log& log, const int64_t interval_ms)
 	int32_t loss_count = 0;
 
 	const auto close_trade = [&]()
+	{
+		if (previous_position == 0) return;
+		m.trades += 1;
+		if (trade_pnl >= 0.0)
 		{
-			if (previous_position == 0) return;
-			m.trades += 1;
-			if (trade_pnl >= 0.0) { wins += trade_pnl; win_count += 1; }
-			else { losses += -trade_pnl; loss_count += 1; }
-			trade_pnl = 0.0;
-		};
+			wins += trade_pnl;
+			win_count += 1;
+		}
+		else
+		{
+			losses += -trade_pnl;
+			loss_count += 1;
+		}
+		trade_pnl = 0.0;
+	};
 
 	for (size_t i = 0; i < log.size(); i += 1)
 	{
 		const xfloat net = log.gross[i] - log.cost[i];
 		sum += net;
 		sum_sq += net * net;
-		if (net < 0.0) { downside_sq += net * net; downside_count += 1; }
+		if (net < 0.0)
+		{
+			downside_sq += net * net;
+			downside_count += 1;
+		}
 
 		m.gross_return += log.gross[i];
 		m.cost_paid += log.cost[i];
@@ -101,9 +113,8 @@ metrics compute_metrics(const trade_log& log, const int64_t interval_ms)
 	xfloat elapsed = 0.0;
 	for (const int64_t duration : log.elapsed_ms) elapsed += static_cast<xfloat>(duration);
 	const xfloat year_ms = 365.25 * 24.0 * 60.0 * 60.0 * 1000.0;
-	const xfloat bars_per_year = elapsed > 0.0
-		? year_ms * static_cast<xfloat>(log.size()) / elapsed
-		: (interval_ms > 0 ? year_ms / static_cast<xfloat>(interval_ms) : 0.0);
+	const xfloat bars_per_year = elapsed > 0.0 ? year_ms * static_cast<xfloat>(log.size()) / elapsed
+	                                           : (interval_ms > 0 ? year_ms / static_cast<xfloat>(interval_ms) : 0.0);
 
 	m.annual_return = mean * bars_per_year;
 	m.sharpe = sd > 1e-15 ? mean / sd * std::sqrt(bars_per_year) : 0.0;
@@ -140,17 +151,16 @@ xfloat breakeven_cost_bps(const metrics& m, const xfloat slippage_bps)
 std::string metrics_header()
 {
 	return "bars,trades,net_return,gross_return,cost_paid,cost_fraction,"
-		"annual_return,sharpe,sortino,max_drawdown,turnover,hit_rate,"
-		"average_win,average_loss,time_long,time_short,time_flat";
+		   "annual_return,sharpe,sortino,max_drawdown,turnover,hit_rate,"
+		   "average_win,average_loss,time_long,time_short,time_flat";
 }
 
 std::string metrics_row(const metrics& m)
 {
 	char buf[512];
-	snprintf(buf, sizeof buf,
-		"%lld,%d,%.8f,%.8f,%.8f,%.4f,%.6f,%.4f,%.4f,%.8f,%.6f,%.4f,%.8f,%.8f,%.4f,%.4f,%.4f",
-		static_cast<long long>(m.bars), m.trades, m.net_return, m.gross_return, m.cost_paid,
-		m.cost_fraction, m.annual_return, m.sharpe, m.sortino, m.max_drawdown, m.turnover,
-		m.hit_rate, m.average_win, m.average_loss, m.time_long, m.time_short, m.time_flat);
+	snprintf(buf, sizeof buf, "%lld,%d,%.8f,%.8f,%.8f,%.4f,%.6f,%.4f,%.4f,%.8f,%.6f,%.4f,%.8f,%.8f,%.4f,%.4f,%.4f",
+	         static_cast<long long>(m.bars), m.trades, m.net_return, m.gross_return, m.cost_paid, m.cost_fraction,
+	         m.annual_return, m.sharpe, m.sortino, m.max_drawdown, m.turnover, m.hit_rate, m.average_win,
+	         m.average_loss, m.time_long, m.time_short, m.time_flat);
 	return buf;
 }

@@ -1,7 +1,5 @@
 * text=auto
-*.sh text eol=lf
+/dd text eol=lf
 *.ps1 text eol=crlf
-# Immutable dd 0.2.0 bytes, including all its templates.
-/dd.ps1 -text whitespace=cr-at-eol
-/.dd/** -text whitespace=cr-at-eol
+# Byte-stable provider fixtures: the tests compare their exact bytes.
 /tests/fixtures/binance/** -text whitespace=cr-at-eol

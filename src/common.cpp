@@ -94,10 +94,10 @@ std::string format_time_ms(const int64_t ms)
 	if (!gmtime_r(&seconds, &parts)) return "?";
 #endif
 
-	char buf[32];
-	snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d:%02d",
-		parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday,
-		parts.tm_hour, parts.tm_min, parts.tm_sec);
+	// Room for every int each field could hold, though a real date needs 20.
+	char buf[80];
+	snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d:%02d", parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday,
+	         parts.tm_hour, parts.tm_min, parts.tm_sec);
 
 	return buf;
 }
