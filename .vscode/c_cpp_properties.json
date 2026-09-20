@@ -6,11 +6,12 @@
             "compileCommands": "${workspaceFolder}/build/debug/compile_commands.json",
             "includePath": [
                 "${workspaceFolder}/src",
-                "${workspaceFolder}/src/binance",
+                "${workspaceFolder}/include",
+                "${workspaceFolder}/tests",
                 "${workspaceFolder}/../libdesktop/include",
                 "${workspaceFolder}/../libnncpu/src/libmlp",
                 "${workspaceFolder}/../libfindata/include",
-                "${workspaceFolder}/../libcandledb/src"
+                "${workspaceFolder}/../libcandledb/include"
             ],
             "defines": [
                 "WIN32",
@@ -19,7 +20,7 @@
                 "_UNICODE",
                 "UNICODE"
             ],
-            "cStandard": "c11",
+            "cStandard": "c17",
             "cppStandard": "c++23",
             "intelliSenseMode": "windows-msvc-x64"
         }

@@ -79,6 +79,9 @@ $null = Invoke-Cli ($base + @('--fixtures', "$root/missing"))
 Check ((Get-FileHash (Join-Path $out "$stem.csv")).Hash -eq $hash) 'existing data skips acquisition'
 $null = Invoke-Cli @('bars', '--in', $out, '--out', "$root/trades.bin", '--interval', '1m')
 Check ((Get-Item "$root/trades.bin").Length -eq (35 + 72)) 'trade fixture aggregates one unchanged 72-byte bar'
+$barsHash = (Get-FileHash "$root/trades.bin").Hash
+$result = Invoke-Cli @('bars', '--in', $out, '--out', "$root/trades.bin", '--interval', '2m') 2
+Check ($result -match 'refusing to overwrite' -and (Get-FileHash "$root/trades.bin").Hash -ceq $barsHash) 'trade bars replaced an existing bar file'
 $monthly = Fixture 'monthly' 'ETHUSDT-1m-2024-07' $klines
 $null = Invoke-Cli @('download', '--kind', 'klines', '--from', '2024-07-22', '--to', '2024-07-23',
     '--fixtures', $monthly, '--out', "$root/klines")
@@ -205,14 +208,16 @@ $null = New-Item -ItemType Directory $nonfinite
 [IO.File]::WriteAllText("$nonfinite/ETHUSDT-trades-nonfinite.csv", "id,price,qty,quote_qty,time,is_buyer_maker`n" +
     "1,100,2,200,1721606400000,false`n2,nan,3,303,1721606401000,true`n3,inf,1,102,1721606402000,false`n" +
     "4,1e400,1,99,1721606403000,true`n5,101,nan,99,1721606404000,true`n")
-$result = Invoke-Cli @('bars', '--in', $nonfinite, '--out', "$root/nonfinite.bin", '--interval', '1s')
-Check ($result -match '(?m)^\s+ETHUSDT-trades-nonfinite\.csv\s+1 trades' -and (Get-Item "$root/nonfinite.bin").Length -eq 107) 'non-finite trade rows must be skipped'
+$result = Invoke-Cli @('bars', '--in', $nonfinite, '--out', "$root/nonfinite.bin", '--interval', '1s') 2
+Check ($result -match 'ETHUSDT-trades-nonfinite\.csv:3: malformed Binance CSV row' -and
+    -not (Test-Path "$root/nonfinite.bin")) 'non-finite trade rows must fail before publication'
 $nonfiniteKlines = Join-Path $root 'nonfinite-klines'
 $null = New-Item -ItemType Directory $nonfiniteKlines
 [IO.File]::WriteAllText("$nonfiniteKlines/ETHUSDT-1m-nonfinite.csv", $klines +
     "1721606460000,100,101,99,nan,5,1721606519999,500,2,2,200,0`n1721606520000,100,inf,99,100,5,1721606579999,500,2,2,200,0`n")
-$result = Invoke-Cli @('bars', '--in', $nonfiniteKlines, '--out', "$root/nonfinite-klines.bin", '--interval', '1m')
-Check ($result -match '1 klines' -and (Get-Item "$root/nonfinite-klines.bin").Length -eq 107) 'non-finite kline rows must be skipped'
+$result = Invoke-Cli @('bars', '--in', $nonfiniteKlines, '--out', "$root/nonfinite-klines.bin", '--interval', '1m') 2
+Check ($result -match 'ETHUSDT-1m-nonfinite\.csv:2: malformed Binance CSV row' -and
+    -not (Test-Path "$root/nonfinite-klines.bin")) 'non-finite kline rows must fail before publication'
 # At the old 1s default each 1m kline became one bar and 59 synthetic copies of its close.
 $minutes = Join-Path $root 'kline-minutes'
 $null = New-Item -ItemType Directory $minutes

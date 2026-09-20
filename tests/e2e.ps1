@@ -17,18 +17,18 @@ foreach ($a in $first) {
     }
 }
 if ($IsWindows) {
+    # Keep exact v1 positions, gross, costs and equity while metrics and random evaluation use the v2 contract.
     $expected = @{
-        flat='02FDECCABD093635A33F5E75CB323C66E9657039D2375E3267B17313944B0F0C'
-        long='AE286BF8C2E516C9C0B277AC13918019FF967FCBC505F54CE3FC1E3A6A66B6A8'
-        short='432B0EB385866A16B40B2222C214B56F3761A912F2822567572EECE720B99173'
-        random='D65BBA541001391C7BFC11D5C2221D0AFF116C24786DF2C35DD77B9B7C9B94DC'
-        crossover='831732FC86ECF10A470506A9F53B3B7A50F33B82FC5E4A8B7DB4AFF790C52E45'
-        breakout='440AB4A6BCA39F35D83303A68FB6FA1D0071C6F685051D867F33A59669849EC0'
-        qtable='B87FF42CD6A4C846DCC138EBE7D21BBF1747C5ECF3A7D79A4C959106AB114BEE'
+        flat='8B9DC0C888CB6C59C8138CEA115723FAC88909CC4D09E7483B4712C9E8E0A6C9'
+        long='72112EF1F26F0D6113E9FF2C83EFE679E5FFC41720C8A93FB4F479A7BB2A8763'
+        short='2ACB6B798C75905219F44DA33935DA72195A80F6E19625843BB235179263FB0B'
+        crossover='57A2F8ECFFAD588CE7E8AC36AAD43A04BEDC6D1874EE83989ECB8B6356D4EF1C'
+        breakout='2F33F3DAA020F7DC7B3637FB4F60ABE6DF15844FD31AAF639D6559263E040621'
+        qtable='B513AD920D058218CDFC811CB7C77D30E99D06E79847FF65219A60BCBBB4F11F'
     }
-    foreach ($a in $first | Where-Object agent -ne 'dqn') {
+    foreach ($a in $first | Where-Object { $_.agent -in $expected.Keys }) {
         $checks++
-        if ($a.metrics -cne $expected[$a.agent]) { throw "$($a.agent) differs from untouched 0a1bae3 baseline" }
+        if ($a.equity -cne $expected[$a.agent]) { throw "$($a.agent) differs from the pre-fix v1 equity baseline" }
     }
 }
 $a = $first | Where-Object agent -eq 'dqn'

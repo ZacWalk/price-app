@@ -1,221 +1,112 @@
-#pragma once
+/* agents.h - the agents: fixed sides, a random trader, two rules, a Q-table, a DQN and an ensemble of learners. */
 
-#include <memory>
-#include <string>
-#include <vector>
+#ifndef PA_AGENTS_H
+#define PA_AGENTS_H
 
 #include "common.h"
 #include "env.h"
-#include "mlp_adapter.h"
+#include "features.h"
+#include "network.h"
 
-class agent
+typedef struct pa_tabular_config
 {
-public:
-	virtual ~agent() = default;
+	double learning_rate;
+	double discount;
+	double epsilon_start;
+	double epsilon_end;
+	int64_t epsilon_decay_steps;
+	double reward_scale;
+} pa_tabular_config;
 
-	virtual std::string name() const = 0;
-	virtual int act(const std::vector<xfloat>& state, bool greedy) = 0;
+/* 0.1, 0.99, 1 to 0.05 over 200000 steps, rewards scaled by 10000. */
+pa_tabular_config pa_tabular_config_default(void);
 
-	virtual void observe(const std::vector<xfloat>& /*state*/, int /*action*/, xfloat /*reward*/,
-	                     const std::vector<xfloat>& /*next*/, bool /*done*/)
-	{
-	}
+/* The most hidden layers a DQN takes. */
+#define PA_HIDDEN_MAX 16
 
-	virtual void begin_episode() {}
-	virtual void end_epoch() {}
-	virtual bool learns() const { return false; }
-	virtual xfloat exploration() const { return 0.0; }
-	virtual xfloat recent_loss() const { return 0.0; }
-	virtual bool save(const std::string& /*path*/) const { return true; }
-};
-
-// Always takes the same side. The bar every learner has to clear.
-class fixed_agent final : public agent
+typedef struct pa_dqn_config
 {
-public:
-	fixed_agent(const int action, std::string label) : action_(action), label_(std::move(label)) {}
+	int32_t hidden[PA_HIDDEN_MAX];
+	int32_t hidden_count;
+	double learning_rate;
+	double lr_decay; /* applied after each training epoch; 1.0 is off */
+	double discount;
+	double epsilon_start;
+	double epsilon_end;
+	int64_t epsilon_decay_steps;
+	double reward_scale; /* rewards become basis points, so Q is O(1) */
+	int32_t replay_capacity;
+	int32_t replay_warmup;
+	int32_t batch_size;
+	int32_t train_every;
+	int32_t target_sync;
+	double huber_delta;
+	/* Q error is larger than the cost of switching, so argmax flips on noise. Requiring the edge to cover the move is
+	   the correct decision rule; 0 is off. */
+	double switch_margin;
+} pa_dqn_config;
 
-	std::string name() const override { return label_; }
-	int act(const std::vector<xfloat>&, bool) override { return action_; }
+/* 64,64 hidden, lr 3e-4 without decay, gamma 0.99, 1 to 0.05 over 200000 steps, replay 200000 warmed by 5000, batch 32
+   every 4 steps, target sync 2000, Huber 1, no switch margin. */
+pa_dqn_config pa_dqn_config_default(void);
 
-private:
-	int action_;
-	std::string label_;
-};
-
-// Trades at a chosen rate without an opinion: the real cost floor to beat.
-class random_agent final : public agent
+typedef enum pa_agent_kind
 {
-public:
-	random_agent(const xfloat flip_probability, const uint64_t seed) : flip_(flip_probability), rng_(seed) {}
+	PA_AGENT_FIXED,     /* always the same side: the bar every learner has to clear */
+	PA_AGENT_RANDOM,    /* trades at a chosen rate without an opinion: the real cost floor to beat */
+	PA_AGENT_CROSSOVER, /* trades the fast/slow trend spread with a dead band */
+	/* Hand-coded form of the one effect that survived the pattern study: drift is positive above the previous session's
+	   high. Exists so the learner has to beat it, not because a fixed rule is the goal. */
+	PA_AGENT_BREAKOUT,
+	PA_AGENT_QTABLE,  /* small enough that the whole learned policy can be printed and read */
+	PA_AGENT_DQN,     /* double DQN with experience replay and a target network */
+	PA_AGENT_ENSEMBLE /* votes the greedy actions of several independently seeded learners */
+} pa_agent_kind;
 
-	std::string name() const override { return "random"; }
-	int act(const std::vector<xfloat>& state, bool greedy) override;
-	void begin_episode() override { held_ = 1; }
+typedef struct pa_agent pa_agent;
 
-private:
-	xfloat flip_;
-	rng rng_;
-	int held_ = 1;
-};
+/* The agent called name - flat, long, short, random, crossover, breakout, qtable or dqn - in *out, from alloc.
+   DD_NOT_FOUND for another name; DD_INVALID_ARGUMENT, naming the flag to change, for a configuration that cannot
+   train. dqn is read only by dqn and tabular only by qtable; either may be null when name does not read it, and
+   DD_INVALID_ARGUMENT refuses a learner whose configuration is null. */
+dd_status pa_make_agent(const char* name, const pa_features* features, const pa_dqn_config* dqn,
+                        const pa_tabular_config* tabular, uint64_t seed, const dd_allocator* alloc, pa_agent** out,
+                        dd_error* err);
 
-// The rule agent rung: trade the fast/slow trend spread with a dead band.
-class crossover_agent final : public agent
-{
-public:
-	crossover_agent(const xfloat threshold, const int trend_column) : threshold_(threshold), trend_column_(trend_column)
-	{
-	}
+/* An ensemble over members, which stay the caller's and must outlive it. */
+dd_status pa_make_ensemble(pa_agent* const* members, size_t count, const dd_allocator* alloc, pa_agent** out,
+                           dd_error* err);
 
-	std::string name() const override { return "crossover"; }
-	int act(const std::vector<xfloat>& state, bool greedy) override;
+/* Null is ignored. */
+void pa_agent_destroy(pa_agent* a);
 
-private:
-	xfloat threshold_;
-	int trend_column_;
-};
+pa_agent_kind pa_agent_kind_of(const pa_agent* a);
+const char* pa_agent_name(const pa_agent* a);
 
-// Hand-coded form of the one effect that survived the pattern study: drift is
-// positive above the previous session's high. Exists so the learner has to beat
-// it, not because a fixed rule is the goal.
-class breakout_agent final : public agent
-{
-public:
-	breakout_agent(const xfloat threshold, const int high_column) : threshold_(threshold), high_column_(high_column) {}
+/* The action for state, state_size wide: the features, then position, unrealised pnl and holding time. */
+dd_status pa_agent_act(pa_agent* a, const double* state, int32_t state_size, bool greedy, int32_t* action,
+                       dd_error* err);
+dd_status pa_agent_observe(pa_agent* a, const double* state, int32_t action, double reward, const double* next,
+                           bool done, int32_t state_size, dd_error* err);
+void pa_agent_begin_episode(pa_agent* a);
+/* Starts a matched evaluation window; random members restart from their seed and this window's first bar. */
+void pa_agent_begin_evaluation(pa_agent* a, int32_t first_bar);
+dd_status pa_agent_end_epoch(pa_agent* a, dd_error* err);
+bool pa_agent_learns(const pa_agent* a);
+double pa_agent_exploration(const pa_agent* a);
+double pa_agent_recent_loss(const pa_agent* a);
 
-	std::string name() const override { return "breakout"; }
-	int act(const std::vector<xfloat>& state, bool greedy) override;
+/* A Q-table writes its policy as CSV; a DQN writes its network's checkpoint; the rest write nothing. */
+dd_status pa_agent_save(const pa_agent* a, const char* path, dd_error* err);
+dd_status pa_dqn_save(const pa_agent* a, const char* path, dd_view_u8 prefix, dd_error* err);
+dd_status pa_dqn_load(dd_view_u8 bytes, int32_t width, double margin, const dd_allocator* alloc, pa_agent** out,
+                      dd_error* err);
 
-private:
-	xfloat threshold_;
-	int high_column_;
-};
+/* A Q-table's states, and those it has visited. */
+int32_t pa_agent_state_count(const pa_agent* a);
+int32_t pa_agent_visited_states(const pa_agent* a);
 
-struct tabular_config
-{
-	xfloat learning_rate = 0.1;
-	xfloat discount = 0.99;
-	xfloat epsilon_start = 1.0;
-	xfloat epsilon_end = 0.05;
-	int64_t epsilon_decay_steps = 200000;
-	xfloat reward_scale = 10000.0;
-};
+/* A DQN's network, or NULL. */
+const pa_network* pa_agent_network(const pa_agent* a);
 
-// Small enough that the whole learned policy can be printed and read.
-class tabular_q_agent final : public agent
-{
-public:
-	tabular_q_agent(const tabular_config& config, const feature_matrix& features, uint64_t seed);
-
-	std::string name() const override { return "qtable"; }
-	int act(const std::vector<xfloat>& state, bool greedy) override;
-	void observe(const std::vector<xfloat>& state, int action, xfloat reward, const std::vector<xfloat>& next,
-	             bool done) override;
-
-	bool learns() const override { return true; }
-	xfloat exploration() const override;
-	xfloat recent_loss() const override { return loss_; }
-	bool save(const std::string& path) const override;
-
-	int state_count() const { return static_cast<int>(q_.size() / ACTION_COUNT); }
-	int visited_states() const;
-
-private:
-	int discretise(const std::vector<xfloat>& state) const;
-	int best_action(int index) const;
-
-	tabular_config config_;
-	int feature_columns_;
-	int trend_column_, return_column_, volatility_column_;
-	std::vector<xfloat> q_;
-	std::vector<int32_t> visits_;
-	rng rng_;
-	int64_t steps_ = 0;
-	xfloat loss_ = 0.0;
-};
-
-struct dqn_config
-{
-	std::vector<int> hidden = {64, 64};
-	xfloat learning_rate = 3e-4;
-	xfloat lr_decay = 1.0; // applied after each training epoch; 1.0 is off
-	xfloat discount = 0.99;
-	xfloat epsilon_start = 1.0;
-	xfloat epsilon_end = 0.05;
-	int64_t epsilon_decay_steps = 200000;
-	xfloat reward_scale = 10000.0; // rewards become basis points, so Q is O(1)
-	int replay_capacity = 200000;
-	int replay_warmup = 5000;
-	int batch_size = 32;
-	int train_every = 4;
-	int target_sync = 2000;
-	xfloat huber_delta = 1.0;
-	// Q error is larger than the cost of switching, so argmax flips on noise.
-	// Requiring the edge to cover the move is the correct decision rule; 0 is off.
-	xfloat switch_margin = 0.0;
-};
-
-// Double DQN with experience replay and a target network.
-class dqn_agent final : public agent
-{
-public:
-	dqn_agent(const dqn_config& config, int state_size, uint64_t seed);
-
-	std::string name() const override { return "dqn"; }
-	int act(const std::vector<xfloat>& state, bool greedy) override;
-	void observe(const std::vector<xfloat>& state, int action, xfloat reward, const std::vector<xfloat>& next,
-	             bool done) override;
-
-	void end_epoch() override;
-	bool learns() const override { return true; }
-	xfloat exploration() const override;
-	xfloat recent_loss() const override { return loss_; }
-	bool save(const std::string& path) const override { return online_.save(path); }
-
-	int parameter_count() const { return online_.parameter_count(); }
-	xfloat learning_rate() const { return online_.learning_rate(); }
-
-private:
-	void train_batch();
-	int argmax(const xfloat* q) const;
-
-	dqn_config config_;
-	int state_size_;
-	dqn_network online_;
-	dqn_network target_;
-	rng rng_;
-
-	std::vector<xfloat> states_, next_states_;
-	std::vector<int32_t> actions_;
-	std::vector<xfloat> rewards_;
-	std::vector<uint8_t> dones_;
-	int stored_ = 0;
-	int cursor_ = 0;
-
-	// Reused across updates so a training step allocates nothing.
-	std::vector<xfloat> batch_states_, batch_next_, batch_grad_, batch_target_;
-	std::vector<int32_t> batch_index_;
-	std::vector<int> batch_pick_;
-
-	int64_t steps_ = 0;
-	xfloat loss_ = 0.0;
-};
-
-// Votes the greedy actions of several independently seeded learners. Averaging
-// seeds is the cheapest variance reduction there is, and it removes the need to
-// pick one seed's policy off the test window.
-class ensemble_agent final : public agent
-{
-public:
-	explicit ensemble_agent(std::vector<agent*> members) : members_(std::move(members)) {}
-
-	std::string name() const override { return "ensemble"; }
-	int act(const std::vector<xfloat>& state, bool greedy) override;
-	void begin_episode() override;
-
-private:
-	std::vector<agent*> members_;
-};
-
-std::unique_ptr<agent> make_agent(const std::string& name, const feature_matrix& features, const dqn_config& dqn,
-                                  const tabular_config& tabular, uint64_t seed);
+#endif

@@ -1,57 +1,66 @@
-#pragma once
+/* metrics.h - the per-bar trade log and the statistics computed from it. */
 
-#include <string>
-#include <vector>
+#ifndef PA_METRICS_H
+#define PA_METRICS_H
 
 #include "common.h"
 
-// Per-bar record of what the agent did and what it earned.
-struct trade_log
+/* Per-bar record of what the agent did and what it earned. */
+typedef struct pa_trade_log
 {
-	std::vector<int64_t> time;
-	std::vector<xfloat> price;
-	std::vector<int32_t> position;
-	std::vector<xfloat> gross; // log return earned this bar, before costs
-	std::vector<xfloat> cost;
-	std::vector<xfloat> equity; // cumulative net log return
-	std::vector<int64_t> elapsed_ms;
-	std::vector<xfloat> market_return;
-	std::vector<xfloat> units; // position change charged, in cost-scaled units
+	int64_t* time;
+	double* price;
+	int32_t* position;
+	int32_t* previous_position; /* actual position before the decision, including fold resets */
+	bool* terminal;             /* this transition also liquidated its target position */
+	double* gross;              /* log return earned this bar, before costs */
+	double* cost;
+	double* equity; /* cumulative net log return */
+	int64_t* elapsed_ms;
+	double* market_return;
+	double* units; /* position change charged, in cost-scaled units */
+	size_t count;
+	size_t cap;
+	bool failed; /* memory ran out; the record that did not fit is lost */
+	const dd_allocator* alloc;
+} pa_trade_log;
 
-	void clear();
-	void add(int64_t t, xfloat p, int32_t pos, xfloat g, xfloat c, int64_t elapsed = 0, xfloat underlying_return = 0.0,
-	         xfloat cost_units = 0.0);
-	size_t size() const { return time.size(); }
-};
+void pa_trade_log_init(pa_trade_log* log, const dd_allocator* alloc);
+void pa_trade_log_free(pa_trade_log* log);
+void pa_trade_log_clear(pa_trade_log* log);
+void pa_trade_log_add(pa_trade_log* log, int64_t t, double p, int32_t pos, double g, double c, int64_t elapsed,
+                      double underlying_return, double cost_units, int32_t previous_position, bool terminal);
 
-struct metrics
+typedef struct pa_metrics
 {
-	int64_t bars = 0;
-	int32_t trades = 0;
-	xfloat net_return = 0.0; // cumulative net log return
-	xfloat gross_return = 0.0;
-	xfloat cost_paid = 0.0;
-	xfloat cost_fraction = 0.0; // costs as a share of gross, when gross > 0
-	xfloat annual_return = 0.0;
-	xfloat sharpe = 0.0;
-	xfloat sortino = 0.0;
-	xfloat max_drawdown = 0.0;
-	xfloat turnover = 0.0; // mean |position change| per bar
-	xfloat hit_rate = 0.0;
-	xfloat average_win = 0.0;
-	xfloat average_loss = 0.0;
-	xfloat time_long = 0.0;
-	xfloat time_short = 0.0;
-	xfloat time_flat = 0.0;
-	xfloat cost_units = 0.0;    // console only; metrics.csv keeps its columns
-	xfloat market_return = 0.0; // summed underlying log return over the scored bars
-};
+	int64_t bars;
+	int32_t trades;
+	double net_return; /* cumulative net log return */
+	double gross_return;
+	double cost_paid;
+	double cost_fraction; /* costs as a share of gross, when gross > 0 */
+	double annual_return;
+	double sharpe;
+	double sortino;
+	double max_drawdown;
+	double turnover; /* mean |position change| per bar */
+	double hit_rate;
+	double average_win;
+	double average_loss;
+	double time_long;
+	double time_short;
+	double time_flat;
+	double cost_units;    /* console only; metrics.csv keeps its columns */
+	double market_return; /* summed underlying log return over the scored bars */
+} pa_metrics;
 
-metrics compute_metrics(const trade_log& log, int64_t interval_ms);
+pa_metrics pa_compute_metrics(const pa_trade_log* log, int64_t interval_ms);
 
-// Round-trip cost in bps at which net would be zero, for the same one-way
-// slippage. NaN when no nonnegative cost pays: gross not positive, or no trades.
-xfloat breakeven_cost_bps(const metrics& m, xfloat slippage_bps);
+/* Round-trip cost in bps at which net would be zero, for the same one-way slippage. NaN when no nonnegative cost pays:
+   gross not positive, or no trades. */
+double pa_breakeven_cost_bps(const pa_metrics* m, double slippage_bps);
 
-std::string metrics_header();
-std::string metrics_row(const metrics& m);
+const char* pa_metrics_header(void);
+void pa_metrics_row(const pa_metrics* m, pa_text* out);
+
+#endif

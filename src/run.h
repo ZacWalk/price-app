@@ -1,62 +1,86 @@
-#pragma once
+/* run.h - one experiment writes one directory of plain text plus the policy weights. Text first, so results stay
+ * diffable and readable without this program. */
 
-#include <string>
-#include <vector>
+#ifndef PA_RUN_H
+#define PA_RUN_H
 
 #include "common.h"
+#include "bars.h"
 #include "metrics.h"
 
-// One experiment writes one directory of plain text plus the policy weights.
-// Text first, so results stay diffable and readable without this program.
-
-struct manifest_entry
+typedef struct pa_manifest_entry
 {
-	std::string key;
-	std::string value;
-};
+	char* key;
+	size_t key_len;
+	char* value;
+	size_t value_len;
+} pa_manifest_entry;
 
-class run_writer
+/* Keys and values in the order first set. */
+typedef struct pa_manifest
 {
-public:
-	bool open(const std::string& root, const std::string& id, std::string* error);
+	pa_manifest_entry* p;
+	size_t count;
+	size_t cap;
+	bool failed;
+	const dd_allocator* alloc;
+} pa_manifest;
 
-	void set(const std::string& key, const std::string& value);
-	void set(const std::string& key, int value);
-	void set(const std::string& key, int64_t value);
-	void set(const std::string& key, xfloat value);
+void pa_manifest_init(pa_manifest* m, const dd_allocator* alloc);
+void pa_manifest_free(pa_manifest* m);
+/* Replaces the value of a key already set, keeping its place. */
+void pa_manifest_set(pa_manifest* m, const char* key, const char* value);
+void pa_manifest_set_i64(pa_manifest* m, const char* key, int64_t value);
+/* Round-trip-safe binary64 precision. */
+void pa_manifest_set_real(pa_manifest* m, const char* key, double value);
+/* The value of key, or "" when it is not set. */
+const char* pa_manifest_get(const pa_manifest* m, const char* key);
 
-	bool write_manifest();
-	bool write_equity(const trade_log& log);
-	bool write_metrics_header();
-	bool append_metrics(const std::string& variant, int seed, xfloat cost_bps, int fold, const metrics& m);
-	bool append_learning(int episode, xfloat mean_reward, xfloat epsilon, xfloat loss);
+/* Reads key=value lines, each side trimmed; lines without '=' are skipped. */
+dd_status pa_read_manifest(const char* path, pa_manifest* m, dd_error* err);
 
-	const std::string& directory() const { return directory_; }
-	std::string path(const std::string& file) const { return directory_ + "/" + file; }
+/* Validates the run's data hash and all equity rows against series. Output arrays have series->count entries;
+   absent bars are NaN / -2. Outputs are unspecified on failure and must not be displayed. */
+dd_status pa_read_run_equity(const char* directory, const pa_series* series, double* equity, int8_t* position,
+                             dd_error* err);
 
-	// False once any artifact write has failed. Appends are not checked one by
-	// one, so this is what keeps a truncated metrics.csv from reporting success.
-	bool ok() const { return !failed_; }
-
-private:
-	bool track(bool written);
-
-	std::string directory_;
-	std::vector<manifest_entry> entries_;
-	bool metrics_started_ = false;
-	bool learning_started_ = false;
-	bool failed_ = false;
-};
-
-struct run_summary
+typedef struct pa_run_writer
 {
-	std::string id;
-	std::vector<manifest_entry> manifest;
+	char directory[PA_PATH];
+	pa_manifest manifest;
+	bool metrics_started;
+	bool learning_started;
+	/* Set once any artifact write has failed. Appends are not checked one by one, so this is what keeps a truncated
+	   metrics.csv from reporting success. */
+	bool failed;
+	const dd_allocator* alloc;
+} pa_run_writer;
 
-	std::string get(const std::string& key) const;
-};
+void pa_run_writer_init(pa_run_writer* w, const dd_allocator* alloc);
+void pa_run_writer_free(pa_run_writer* w);
+/* Creates root/id, refusing one that exists. */
+dd_status pa_run_writer_open(pa_run_writer* w, const char* root, const char* id, dd_error* err);
+/* directory/file in out; false when it does not fit. */
+bool pa_run_writer_path(const pa_run_writer* w, const char* file, char out[PA_PATH]);
+bool pa_run_writer_write_manifest(pa_run_writer* w);
+bool pa_run_writer_write_equity(pa_run_writer* w, const pa_trade_log* log);
+bool pa_run_writer_write_metrics_header(pa_run_writer* w);
+bool pa_run_writer_append_metrics(pa_run_writer* w, const char* variant, int32_t seed, double cost_bps, int32_t fold,
+                                  const pa_metrics* m);
+bool pa_run_writer_append_learning(pa_run_writer* w, int32_t episode, double mean_reward, double epsilon, double loss);
 
-bool read_manifest(const std::string& path, run_summary& summary, std::string* error);
-std::vector<std::string> list_runs(const std::string& root);
-std::string make_run_id(const std::string& agent, uint64_t seed);
-bool ensure_directory(const std::string& path, std::string* error);
+static inline bool pa_run_writer_ok(const pa_run_writer* w)
+{
+	return !w->failed;
+}
+
+/* The runs under root, sorted: each a folder holding manifest.txt. */
+void pa_list_runs(const char* root, pa_names* out);
+
+/* agent-YYYY-MM-DD-hhmmss-mN-sSEED. */
+void pa_make_run_id(const char* agent, uint64_t seed, char out[PA_PATH]);
+
+/* Creates path and its parents; an existing file is not a directory. */
+dd_status pa_ensure_directory(const char* path, dd_error* err);
+
+#endif

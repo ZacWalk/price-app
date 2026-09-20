@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end headless MCP session test for the price-app viewer: a synthetic SPQB v1 series and run, then
-chart_series, chart_bars and chart_view, the keys and the wheel through ui_input, a screenshot, and a standalone
--tool:chart_series call."""
+chart_series, chart_bars and chart_view, the price chart's keys through libdesktop's keys tool, a screenshot, a
+standalone -tool:chart_series call, and wait_until_idle waiting out Run simulation over a fitted model."""
 
 import json
 import math
@@ -18,6 +18,11 @@ INTERVAL_MS = 900000
 FIRST_MS = 1577836800000
 RUN_FROM = 1000
 RUN_ROWS = 2000
+CSV_FIRST_MS = 1704067200000
+FIT_ROWS = 3600
+REPLAY_ROWS = 20000
+# Wide enough that the replay outlasts the calls that ask about it, so a viewer that stops reporting it busy fails.
+FIT_HIDDEN = "256,256"
 
 
 def close_at(i):
@@ -34,14 +39,23 @@ def write_bars(path):
             f.write(struct.pack("<q7dii", FIRST_MS + i * INTERVAL_MS, last, max(last, close) + 0.5,
                                 min(last, close) - 0.5, close, 100.0, close * 100.0, 40.0, 20, 0))
             last = close
+    with open(path, "rb") as f:
+        content = f.read()
+    hashed = b"ETHUSDT" + struct.pack("<q", INTERVAL_MS) + content[35:]
+    value = 0xcbf29ce484222325
+    for byte in hashed:
+        value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    return f"{value:016x}"
 
 
 def position_at(row):
     return (row // 100) % 3 - 1
 
 
-def write_run(directory):
+def write_run(directory, data_hash):
     os.makedirs(directory)
+    with open(os.path.join(directory, "manifest.txt"), "w", encoding="utf-8") as f:
+        f.write(f"data_hash={data_hash}\n")
     with open(os.path.join(directory, "equity.csv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("time,price,position,gross,cost,equity\n")
         for row in range(RUN_ROWS):
@@ -49,12 +63,21 @@ def write_run(directory):
                     f"{row * 0.00001}\n")
 
 
+def write_csv(path, rows):
+    """Minute bars as tests/viewer.ps1 writes them: a price that cycles, so a fitted model trades."""
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("time,open,high,low,close\n")
+        for i in range(rows):
+            price = 100 + i % 43
+            f.write(f"{CSV_FIRST_MS + i * 60000},{price},{price + 2},{price - 1},{price + 1}\n")
+
+
 def main():
-    if len(sys.argv) < 3:
-        print("usage: test_mcp_session.py <libdesktop_tools_dir> <app_exe>", file=sys.stderr)
+    if len(sys.argv) < 4:
+        print("usage: test_mcp_session.py <libdesktop_tools_dir> <app_exe> <cli_exe>", file=sys.stderr)
         return 2
 
-    tools_dir, exe = sys.argv[1], sys.argv[2]
+    tools_dir, exe, cli = sys.argv[1], sys.argv[2], sys.argv[3]
     sys.path.insert(0, tools_dir)
     from mcp_client import McpError, Session, ToolError  # noqa: E402
 
@@ -68,8 +91,8 @@ def main():
     with tempfile.TemporaryDirectory() as root:
         bars = os.path.join(root, "bars.bin")
         run = os.path.join(root, "run")
-        write_bars(bars)
-        write_run(run)
+        data_hash = write_bars(bars)
+        write_run(run, data_hash)
 
         try:
             with Session(exe, args=["--bars", bars, "--run", run], allow="write,capture", timeout=60) as session:
@@ -87,6 +110,9 @@ def main():
                       f"chart_series describes the bars ({series.get('symbol')}, {series.get('bars')}, "
                       f"{series.get('format')})")
                 check(series.get("run_bars") == RUN_ROWS, f"every run row lines up ({series.get('run_bars')})")
+                check(series.get("data_hash") == data_hash, "bar identity matches the independently hashed fixture")
+                check("net log return" in session.call("chart_view", {"start": RUN_FROM, "count": 100},
+                      check=True)["structuredContent"].get("readout", ""), "equity is explicitly labelled as log return")
 
                 start = RUN_FROM + 250
                 read = session.call("chart_bars", {"start": start, "count": 3}, check=True)["structuredContent"]
@@ -105,22 +131,27 @@ def main():
                 check(shown.get("shown", {}).get("start") == 1500 and shown.get("shown", {}).get("count") == 800,
                       f"chart_view shows the range asked for ({shown.get('shown')})")
 
-                session.call("ui_input", {"steps": "point at 0.5 0.4\nkey home"}, check=True)
-                state = session.call("ui_state", {}, check=True)["structuredContent"]
-                check(state.get("shown", {}).get("count") == BARS, f"Home shows every bar ({state.get('shown')})")
+                # The price chart has the keyboard: Escape shows every bar again, once it is zoomed.
+                session.call("keys", {"keys": ["escape"]}, check=True)
+                state = session.call("chart_view", {}, check=True)["structuredContent"]
+                check(state.get("shown", {}).get("count") == BARS, f"Escape shows every bar ({state.get('shown')})")
 
-                session.call("ui_input", {"steps": "point at 0.5 0.4\nwheel up 2"}, check=True)
-                state = session.call("ui_state", {}, check=True)["structuredContent"]
+                session.call("keys", {"keys": ["add"]}, check=True)
+                state = session.call("chart_view", {}, check=True)["structuredContent"]
                 zoomed = state.get("shown", {}).get("count", BARS)
-                check(zoomed < BARS, f"the wheel zooms in ({zoomed} of {BARS} bars)")
+                check(zoomed < BARS, f"add zooms in ({zoomed} of {BARS} bars)")
 
-                session.call("ui_input", {"steps": "key end"}, check=True)
-                state = session.call("ui_state", {}, check=True)["structuredContent"]
+                session.call("keys", {"keys": ["end"]}, check=True)
+                state = session.call("chart_view", {}, check=True)["structuredContent"]
                 end = state.get("shown", {})
                 check(end.get("start", 0) + end.get("count", 0) == BARS, f"End shows the last bars ({end})")
                 check("position" in state.get("readout", ""), f"the readout names a position ({state.get('readout')})")
 
-                shot = session.call("screenshot", {}, check=True)["structuredContent"]
+                session.call("press", {"view": "chart", "name": "Show all bars"}, check=True)
+                state = session.call("chart_view", {}, check=True)["structuredContent"]
+                check(state.get("shown", {}).get("count") == BARS, "the toolbar restores the full chart range")
+
+                shot = session.screenshot(os.path.join(root, "shot.png"))
                 check(shot.get("width", 0) > 0 and shot.get("height", 0) > 0,
                       f"screenshot of the chart ({shot.get('width')}x{shot.get('height')})")
 
@@ -133,6 +164,25 @@ def main():
             parsed = json.loads(call.stdout) if call.returncode == 0 and call.stdout.strip() else {}
             check(call.returncode == 0 and parsed.get("bars") == BARS,
                   f"-tool:chart_series runs standalone (exit {call.returncode}, {parsed.get('bars')} bars)")
+
+            # Run simulation replays on a worker: wait_until_idle must wait for it, not only for the window.
+            learn = os.path.join(root, "learn.csv")
+            replay = os.path.join(root, "replay.csv")
+            model = os.path.join(root, "test.alpha")
+            write_csv(learn, FIT_ROWS)
+            write_csv(replay, REPLAY_ROWS)
+            fit = subprocess.run([cli, "fit", "--in", learn, "--out", model, "--symbol", "TEST", "--interval", "1m",
+                                  "--calendar", "utc", "--currency", "USD", "--seed", "7", "--hidden", FIT_HIDDEN],
+                                 capture_output=True, text=True, timeout=60)
+            check(fit.returncode == 0, f"a model is fitted to replay (exit {fit.returncode}) {fit.stderr.strip()}")
+            with Session(exe, args=["--model", model, "--data", replay], allow="write", timeout=60) as session:
+                session.call("press", {"view": "chart", "name": "Run simulation"}, check=True)
+                idle = session.call("wait_until_idle", {"timeout_s": 50}, check=True)["structuredContent"]
+                series = session.call("chart_series", {}, check=True)["structuredContent"]
+                check(idle.get("idle") is True and series.get("simulation") is True,
+                      f"wait_until_idle waits out Run simulation ({idle}, simulation {series.get('simulation')})")
+                code = session.close()
+                check(code == 0, f"the simulation session closes cleanly (exit code {code})")
         except (McpError, ToolError, ValueError, OSError, subprocess.SubprocessError) as e:
             check(False, f"price-app MCP session ran: {e}")
 

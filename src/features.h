@@ -1,243 +1,179 @@
-#pragma once
+/* features.h - the observation the agents see. Every indicator here is a streaming object: it takes one value at a
+ * time and never holds the series, so it is structurally incapable of reading forwards. */
 
-#include <deque>
-#include <string>
-#include <vector>
+#ifndef PA_FEATURES_H
+#define PA_FEATURES_H
 
 #include "bars.h"
 #include "common.h"
 
-// Every indicator here is a streaming object: it takes one value at a time and
-// never holds the series, so it is structurally incapable of reading forwards.
+/* ---- Streaming indicators ---------------------------------------------------------------------------------------- */
 
-class ema_line
+typedef struct pa_ema
 {
-public:
-	explicit ema_line(const int span) : alpha_(2.0 / (span + 1.0)) {}
+	double alpha;
+	double value;
+	bool started;
+} pa_ema;
 
-	xfloat push(const xfloat x)
+static inline pa_ema pa_ema_make(int32_t span)
+{
+	pa_ema e = {2.0 / ((double)span + 1.0), 0.0, false};
+	return e;
+}
+
+static inline double pa_ema_push(pa_ema* e, double x)
+{
+	if (!e->started)
 	{
-		if (!started_)
-		{
-			value_ = x;
-			started_ = true;
-		}
-		else
-		{
-			value_ += alpha_ * (x - value_);
-		}
-		return value_;
+		e->value = x;
+		e->started = true;
 	}
-
-	xfloat value() const { return value_; }
-
-private:
-	xfloat alpha_;
-	xfloat value_ = 0.0;
-	bool started_ = false;
-};
-
-class rolling_sum
-{
-public:
-	explicit rolling_sum(const int window) : window_(window < 1 ? 1 : window) { buffer_.assign(window_, 0.0); }
-
-	xfloat push(const xfloat x)
+	else
 	{
-		sum_ += x - buffer_[index_];
-		buffer_[index_] = x;
-		index_ = (index_ + 1) % window_;
-		if (count_ < window_) count_ += 1;
-		return sum_;
+		e->value += e->alpha * (x - e->value);
 	}
+	return e->value;
+}
 
-	xfloat sum() const { return sum_; }
-	xfloat mean() const { return count_ > 0 ? sum_ / count_ : 0.0; }
-	bool full() const { return count_ >= window_; }
-
-private:
-	int window_;
-	std::vector<xfloat> buffer_;
-	int index_ = 0;
-	int count_ = 0;
-	xfloat sum_ = 0.0;
-};
-
-// Monotonic deques, so the extremes cost O(1) amortised rather than O(window).
-class rolling_extremes
+/* A sum over the last window values, in the caller's buffer of window doubles. */
+typedef struct pa_rolling_sum
 {
-public:
-	explicit rolling_extremes(const int window) : window_(window < 1 ? 1 : window) {}
+	double* buffer;
+	int32_t window;
+	int32_t index;
+	int32_t count;
+	double sum;
+} pa_rolling_sum;
 
-	void push(const xfloat x)
-	{
-		while (!min_.empty() && min_.back().second >= x) min_.pop_back();
-		while (!max_.empty() && max_.back().second <= x) max_.pop_back();
-		min_.emplace_back(step_, x);
-		max_.emplace_back(step_, x);
+void pa_rolling_sum_init(pa_rolling_sum* r, double* buffer, int32_t window);
+double pa_rolling_sum_push(pa_rolling_sum* r, double x);
 
-		const int64_t cutoff = step_ - window_ + 1;
-		while (min_.front().first < cutoff) min_.pop_front();
-		while (max_.front().first < cutoff) max_.pop_front();
-
-		step_ += 1;
-	}
-
-	xfloat min() const { return min_.empty() ? 0.0 : min_.front().second; }
-	xfloat max() const { return max_.empty() ? 0.0 : max_.front().second; }
-
-private:
-	int window_;
-	int64_t step_ = 0;
-	std::deque<std::pair<int64_t, xfloat>> min_;
-	std::deque<std::pair<int64_t, xfloat>> max_;
-};
-
-class history
+typedef struct pa_step_value
 {
-public:
-	explicit history(const int depth) : depth_(depth < 1 ? 1 : depth) { buffer_.assign(depth_ + 1, 0.0); }
+	int64_t step;
+	double value;
+} pa_step_value;
 
-	void push(const xfloat x)
-	{
-		index_ = (index_ + 1) % static_cast<int>(buffer_.size());
-		buffer_[index_] = x;
-		if (count_ < static_cast<int>(buffer_.size())) count_ += 1;
-	}
-
-	// ago = 0 is the value just pushed.
-	xfloat ago(const int n) const
-	{
-		const int size = static_cast<int>(buffer_.size());
-		const int want = n < 0 ? 0 : (n >= size ? size - 1 : n);
-		return buffer_[((index_ - want) % size + size) % size];
-	}
-
-	bool has(const int n) const { return count_ > n; }
-
-private:
-	int depth_;
-	std::vector<xfloat> buffer_;
-	int index_ = 0;
-	int count_ = 0;
-};
-
-// Tracks the UTC session. The previous day's levels only become readable once
-// that day has closed, so a rollover is the only thing that can publish them.
-class daily_levels
+/* A ring of window + 1 entries, in the caller's storage. */
+typedef struct pa_deque
 {
-public:
-	void push(const bar& b) { push(b, b.time / 86400000); }
+	pa_step_value* p;
+	int32_t cap;
+	int32_t head;
+	int32_t len;
+} pa_deque;
 
-	void push(const bar& b, const int64_t day)
-	{
-		if (day != day_)
-		{
-			if (started_)
-			{
-				previous_high_ = high_;
-				previous_low_ = low_;
-				previous_close_ = close_;
-				has_previous_ = true;
-			}
-
-			day_ = day;
-			high_ = b.high;
-			low_ = b.low;
-			started_ = true;
-		}
-		else
-		{
-			if (b.high > high_) high_ = b.high;
-			if (b.low < low_) low_ = b.low;
-		}
-
-		close_ = b.close;
-	}
-
-	bool ready() const { return has_previous_; }
-	xfloat previous_high() const { return previous_high_; }
-	xfloat previous_low() const { return previous_low_; }
-	xfloat previous_close() const { return previous_close_; }
-
-	// Includes the bar just pushed, which is known at that bar's close.
-	xfloat day_high() const { return high_; }
-	xfloat day_low() const { return low_; }
-
-private:
-	int64_t day_ = INT64_MIN;
-	bool started_ = false;
-	bool has_previous_ = false;
-	xfloat high_ = 0.0, low_ = 0.0, close_ = 0.0;
-	xfloat previous_high_ = 0.0, previous_low_ = 0.0, previous_close_ = 0.0;
-};
-
-// Trailing mean and variance over everything seen so far. Whole-file statistics
-// would leak the future; this cannot, because it only ever sees the past.
-class expanding_stats
+/* Monotonic deques, so the extremes cost O(1) amortised rather than O(window). */
+typedef struct pa_rolling_extremes
 {
-public:
-	void push(const xfloat x)
-	{
-		count_ += 1;
-		const xfloat delta = x - mean_;
-		mean_ += delta / count_;
-		m2_ += delta * (x - mean_);
-	}
+	int32_t window;
+	int64_t step;
+	pa_deque min;
+	pa_deque max;
+} pa_rolling_extremes;
 
-	xfloat mean() const { return mean_; }
-	xfloat sd() const { return count_ > 1 ? std::sqrt(m2_ / (count_ - 1)) : 0.0; }
-	int64_t count() const { return count_; }
+/* storage holds 2 * (window + 1) entries. */
+void pa_rolling_extremes_init(pa_rolling_extremes* r, pa_step_value* storage, int32_t window);
+void pa_rolling_extremes_push(pa_rolling_extremes* r, double x);
+double pa_rolling_extremes_min(const pa_rolling_extremes* r);
+double pa_rolling_extremes_max(const pa_rolling_extremes* r);
 
-private:
-	int64_t count_ = 0;
-	xfloat mean_ = 0.0;
-	xfloat m2_ = 0.0;
-};
-
-struct feature_matrix
+/* The last depth + 1 values, in the caller's buffer of depth + 1 doubles. */
+typedef struct pa_history
 {
-	int columns = 0;
-	int warmup = 0; // rows before this index are not usable
-	std::string profile;
-	std::vector<std::string> names;
-	std::vector<xfloat> data; // row-major, columns wide
+	double* buffer;
+	int32_t size;
+	int32_t index;
+	int32_t count;
+} pa_history;
 
-	const xfloat* row(const size_t i) const { return &data[i * columns]; }
-	size_t rows() const { return columns > 0 ? data.size() / columns : 0; }
-	int column(const std::string& name) const;
-	std::string schema() const;
-};
+void pa_history_init(pa_history* h, double* buffer, int32_t depth);
+void pa_history_push(pa_history* h, double x);
+/* ago = 0 is the value just pushed. */
+double pa_history_ago(const pa_history* h, int32_t n);
 
-// Base observation, before the environment appends the agent's own position.
-class feature_builder
+/* Tracks the session. The previous session's levels only become readable once that session has closed, so a rollover is
+   the only thing that can publish them. */
+typedef struct pa_daily_levels
 {
-public:
-	explicit feature_builder(int64_t interval_ms, bool price_only = false);
+	int64_t day;
+	bool started;
+	bool has_previous;
+	double high;
+	double low;
+	double close;
+	double previous_high;
+	double previous_low;
+	double previous_close;
+} pa_daily_levels;
 
-	void push(const bar& b, std::vector<xfloat>& out, int64_t session);
+void pa_daily_levels_init(pa_daily_levels* d);
+void pa_daily_levels_push(pa_daily_levels* d, const pa_bar* b, int64_t day);
 
-	static const std::vector<std::string>& base_names(bool price_only = false);
-	static int base_count(bool price_only = false);
-	int warmup() const { return warmup_; }
+/* Trailing mean and variance over everything seen so far. Whole-file statistics would leak the future; this cannot,
+   because it only ever sees the past. */
+typedef struct pa_stats
+{
+	int64_t count;
+	double mean;
+	double m2;
+} pa_stats;
 
-private:
-	int64_t interval_ms_;
-	bool price_only_;
-	int warmup_;
-	int64_t seen_ = 0;
+static inline void pa_stats_push(pa_stats* s, double x)
+{
+	s->count += 1;
+	const double delta = x - s->mean;
+	s->mean += delta / (double)s->count;
+	s->m2 += delta * (x - s->mean);
+}
 
-	history closes_;
-	ema_line ema_fast_, ema_mid_, ema_slow_;
-	rolling_sum sq_return_short_, sq_return_long_;
-	rolling_sum true_range_;
-	rolling_sum volume_, buy_volume_, trade_count_;
-	ema_line trade_rate_;
-	rolling_extremes range_;
-	daily_levels levels_;
-	std::vector<expanding_stats> hourly_activity_;
-	std::vector<expanding_stats> stats_;
-	xfloat previous_close_ = 0.0;
-};
+static inline double pa_stats_sd(const pa_stats* s)
+{
+	return s->count > 1 ? sqrt(s->m2 / (double)(s->count - 1)) : 0.0;
+}
 
-feature_matrix build_features(const bar_series& series);
+/* ---- The feature matrix ------------------------------------------------------------------------------------------ */
+
+#define PA_FEATURES_MAX 20
+
+typedef struct pa_features
+{
+	int32_t columns;
+	int32_t warmup; /* rows before this index are not usable */
+	const char* profile;
+	const char* const* names;
+	double* data; /* row-major, columns wide */
+	size_t rows;
+	const dd_allocator* alloc;
+} pa_features;
+
+static inline const double* pa_features_row(const pa_features* m, size_t i)
+{
+	return m->data + i * (size_t)m->columns;
+}
+
+/* The column named name, or -1 with "feature profile P lacks name" in err. */
+int32_t pa_features_column(const pa_features* m, const char* name, dd_error* err);
+/* The names joined by commas. */
+void pa_features_schema(const pa_features* m, pa_text* out);
+void pa_features_free(pa_features* m);
+
+/* The base observation's names, before the environment appends the agent's own position. */
+const char* const* pa_feature_names(bool price_only);
+int32_t pa_feature_count(bool price_only);
+
+typedef struct pa_feature_builder pa_feature_builder;
+
+/* A builder from alloc, freed by pa_feature_builder_destroy. */
+pa_feature_builder* pa_feature_builder_create(int64_t interval_ms, bool price_only, const dd_allocator* alloc);
+void pa_feature_builder_destroy(pa_feature_builder* b);
+/* Writes the base row for b into out, pa_feature_count(price_only) wide. A price-only profile refuses a nonfinite
+   feature. */
+dd_status pa_feature_builder_push(pa_feature_builder* b, const pa_bar* bar, int64_t session, double* out,
+                                  dd_error* err);
+int32_t pa_feature_builder_warmup(const pa_feature_builder* b);
+
+dd_status pa_build_features(const pa_series* s, pa_features* out, dd_error* err);
+
+#endif
