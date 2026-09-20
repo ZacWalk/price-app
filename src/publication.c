@@ -208,3 +208,49 @@ dd_status pa_publish_download(const char* destination, dd_view_u8 bytes, bool fo
 	pa_reservation_close(&reservation);
 	return st;
 }
+
+dd_status pa_publish_new(const char* path, dd_view_u8 bytes, dd_error* err)
+{
+	if (bytes.p == NULL && bytes.len != 0)
+	{
+		return pa_fail(err, DD_INVALID_ARGUMENT, "null publication data");
+	}
+	char stage[PA_PATH];
+	if (snprintf(stage, sizeof stage, "%s.part", path) >= (int)sizeof stage)
+	{
+		return pa_fail(err, DD_INVALID_ARGUMENT, "publication path too long");
+	}
+	bool occupied = false;
+	sys_kind kind = SYS_KIND_OTHER;
+	dd_status st = pa_occupied(path, &occupied, &kind, err);
+	if (st == DD_OK && occupied)
+	{
+		st = pa_fail(err, DD_EXISTS, "refusing to replace an existing file");
+	}
+	if (st == DD_OK)
+	{
+		st = pa_occupied(stage, &occupied, &kind, err);
+		if (st == DD_OK && occupied)
+		{
+			st = pa_fail(err, DD_EXISTS, "a staged publication file is already present; inspect it before retrying");
+		}
+	}
+	if (st != DD_OK)
+	{
+		return st;
+	}
+	st = pa_stage(stage, bytes, err);
+	if (st == DD_OK)
+	{
+		/* A rename never replaces a name that is taken, so a file that appeared since the check is kept. A stage whose
+		   write failed is kept for inspection, as a download's is. */
+		st = sys_path_rename(dd_string_cstr(stage), dd_string_cstr(path), err);
+		if (st != DD_OK)
+		{
+			dd_error ignored = {DD_OK, {0}};
+			(void)sys_path_delete(dd_string_cstr(stage), &ignored);
+			st = pa_failed(err, st, "publication move failed");
+		}
+	}
+	return st;
+}

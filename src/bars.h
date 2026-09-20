@@ -80,8 +80,10 @@ typedef struct pa_builder
 	pa_bar* bars;
 	size_t count;
 	size_t cap;
-	bool failed;   /* memory ran out */
-	bool overflow; /* a bar would count more trades than an int32 holds */
+	bool failed;      /* memory ran out */
+	bool overflow;    /* a bar would count more trades than an int32 holds */
+	int64_t gap_bars; /* the first gap longer than the fill limit, in bars; 0 when there is none */
+	int64_t gap_time; /* where that gap begins, epoch ms */
 	const dd_allocator* alloc;
 } pa_builder;
 
@@ -109,7 +111,8 @@ typedef enum pa_csv_kind
 
 pa_csv_kind pa_detect_csv_kind(const char* path, const dd_allocator* alloc);
 
-/* Streams one Binance trades CSV into the builder; *rows is how many rows were read. A failure leaves an error. */
+/* Streams one Binance trades CSV into the builder; *rows is how many rows were read. Timestamps are epoch milliseconds or
+   microseconds, one unit to a file (pa_csv_time in bars.c). A failure leaves an error. */
 dd_status pa_load_trades_csv(const char* path, pa_builder* b, size_t* rows, dd_error* err);
 
 /* Binance kline columns carry taker buy volume and trade count, so a kline file produces the same bar as the raw trades
@@ -117,8 +120,8 @@ dd_status pa_load_trades_csv(const char* path, pa_builder* b, size_t* rows, dd_e
    not is refused, never credited whole to the bar it opens in. */
 dd_status pa_load_klines_csv(const char* path, pa_builder* b, size_t* rows, dd_error* err);
 
-/* The interval a kline file was published at, from its first row's open and close times; 0 when no row carries both.
-   pa_load_klines_csv refuses a file whose later rows differ. */
+/* The interval a kline file was published at, in epoch milliseconds, from its first row's open and close times; 0 when no
+   row carries both. pa_load_klines_csv refuses a file whose later rows differ. */
 int64_t pa_kline_interval_ms(const char* path, const dd_allocator* alloc);
 
 /* Writes s to a new file at path. A series the reader would refuse is refused before anything is written; a file

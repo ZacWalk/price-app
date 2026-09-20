@@ -77,6 +77,12 @@ A generic CSV is `time,open,high,low,close`, with `volume` and `session` optiona
 epoch milliseconds. With `--calendar utc` the session is the UTC date; any other calendar must supply session ids. The
 importer keeps gaps as gaps and invents no bars or flow.
 
+A Binance CSV's timestamps are epoch milliseconds, or microseconds for spot archives from 2025. The unit is read from the
+digits, 13 or 16, and a file has one unit: a file that mixes them, or states its times in any other form, is refused,
+so no time is read a thousandfold off. The builder keeps milliseconds and drops the sub-millisecond digits. A hole of
+400000 bars or more is refused with `DD_LIMIT`: it is in the archive, not a quiet market, so it is neither filled nor
+joined as one step. A shorter hole is filled with flat bars at the previous close.
+
 Two feature profiles:
 
 | Profile | Columns |
@@ -93,9 +99,14 @@ Lookbacks count bars, not time, so changing the interval changes every horizon.
 
 - **Causality**: the decision at bar t is made from bar t's close and earns the return from t to t+1. `cli audit`
   recomputes every feature over prefixes ending at eight probes and requires the value at each probe to be unchanged.
+- **Windows**: each window is preceded by `--gap` bars, at least one. The last decision of a window earns its return to
+  the next bar, so a gap of 0 would score training on the next window's first bar, and a negative gap overlaps the
+  windows; both are refused before anything is written.
 - **Execution**: `walk` fills at the decision bar's close, plus `--slippage-bps`. `fit` defaults to the next bar's
   open, which a policy can reach; `--fill same-close` is optimistic and the CLI says so. Costs are round trip:
-  `--cost-bps` is halved for each change of position, and liquidation at the end of an episode is charged.
+  `--cost-bps` is halved for each change of position, and liquidation at the end of an episode is charged. A learner's
+  reward charges the same switches and liquidation for every bar format, so it agrees with the log
+  (`reward_costs=entry-switch-and-terminal`).
 - **Agents**: `flat`, `long` and `short` hold one position; `random` changes it with probability 0.02 a bar;
   `crossover` follows `trend_fast` beyond ±0.5; `breakout` is long above the previous session's high; `qtable` learns
   over 225 states; `dqn` is a double DQN with replay, a target network, Huber loss and Adam, its gradient clipped at
@@ -117,13 +128,21 @@ A run is a new directory, `<agent>-<stamp>-m<ms>-s<seed>`, under `--out`, refuse
 it reads without the program: `manifest.txt` (`key=value`), `metrics.csv`, `equity.csv`, `learning.csv` and the first
 seed's `policy.csv` (Q-table) or `weights.bin` (DQN). The manifest records the agent, the evaluation contract
 (`fold-trades-matched-random-v2`), the bar format and feature profile, the decision time and horizon, the data hash,
-the seeds, windows, costs and hyperparameters, and `dependency_manifest_sha256`, the hash of the pins. A DQN run also
-records `dqn_numerics`, `dqn_model_format` and `libcmlp_revision`, the pinned libnncpu commit; `verify` reads that key
-back by that name. Real numbers are written to 17 significant digits, so they read back exactly.
+the seeds, windows, costs, the reward's costs (`reward_costs`) and hyperparameters, and
+`dependency_manifest_sha256`, the hash of the pins. A DQN run also records `dqn_numerics`, `dqn_model_format` and
+`libcmlp_revision`, the pinned libnncpu commit; `verify` reads that key back by that name. Real numbers are written to
+17 significant digits, so they read back exactly.
+
+The manifest is the run's last file. It is staged as `manifest.txt.part`, created exclusively and flushed, then moved
+into place, which never replaces a name that is taken. It is written only after every other artifact is written and
+checked, and after the console report, so a walk that fails anywhere leaves a directory without one. `list`, `report`
+and `verify` take a run as complete by its manifest alone, so such a directory is omitted or refused.
 
 `cli verify` re-hashes the bars (`DATA CHANGED`, exit 1), checks the contracts and the DQN's numerics and revision
 (exit 2 on a mismatch), re-runs the configuration under `<root>/verify` and compares every artifact byte for byte
-(`NOT REPRODUCED`, exit 1). A reproduction needs the pinned build: `-DDD_SIBLINGS=OFF`. Determinism rests on
+(`NOT REPRODUCED`, exit 1). A learner (`dqn` or `qtable`) recorded before its training reward charged the episode-end
+liquidation has no `reward_costs` key, and is refused with `reward contract mismatch` (exit 2) rather than re-run to other
+numbers. A reproduction needs the pinned build: `-DDD_SIBLINGS=OFF`. Determinism rests on
 `pa_rng` seeded from the configuration, binary64 everywhere but the DQN, the DQN's checked binary32 conversion in
 `network.c`, and the compiler flags in `price_options`.
 
@@ -185,12 +204,12 @@ read back when a fetch fails or `--offline` is set; every entry is validated on 
 
 | Part | Files and symbols |
 | --- | --- |
-| Acquisition | `download.c` `pa_download_binance`; `binance.c` `pa_binance_download`; `publication.c` `pa_publish_download`; `transport.c` `pa_transport_open` |
-| Bars | `bars.c` `pa_write_bars`, `pa_read_bars`, `pa_hash_bars`, `pa_load_ohlcv_csv`; `cli.c` `pa_bars_ohlcv` |
+| Acquisition | `download.c` `pa_download_binance`; `binance.c` `pa_binance_download`; `publication.c` `pa_publish_download`, `pa_publish_new`; `transport.c` `pa_transport_open` |
+| Bars | `bars.c` `pa_write_bars`, `pa_read_bars`, `pa_hash_bars`, `pa_load_ohlcv_csv`, `pa_csv_time` (Binance's units), `pa_builder_fail` (the fill limit); `cli.c` `pa_bars_ohlcv` |
 | Features | `features.c` `pa_build_features` |
-| Environment and agents | `env.c` `pa_env_step`; `agents.c` `pa_make_agent`; `network.c` `pa_checked_float`, `pa_network_save_prefixed` |
+| Environment and agents | `env.c` `pa_env_step`, `pa_env_charge`; `agents.c` `pa_make_agent`; `network.c` `pa_checked_float`, `pa_network_save_prefixed` |
 | Experiments | `experiment.c` `pa_run_experiment`, `pa_write_manifest_entries`; `metrics.c` `pa_compute_metrics`; `patterns.c` |
-| Runs | `run.c` `pa_run_writer_open`, `pa_read_run_equity`; `cli.c` `pa_check_contracts`, `pa_compare_runs` |
+| Runs | `run.c` `pa_run_writer_open`, `pa_run_writer_write_manifest` (published last), `pa_read_run_equity`; `cli.c` `pa_check_contracts`, `pa_compare_runs` |
 | Models | `model.c` `pa_model_train`, `pa_model_load`, `pa_model_replay` |
 | Experiment viewer | `app.c` `replay_job`, `replay_done`, `simulate` |
 | Alpaca viewer | `alpaca_app.c` `load_env`, `fetch_online`, `run_job`, `job_done`, `check_providers`; `alpaca.c` `pa_alpaca_cache_read`, `pa_alpaca_cache_write` |

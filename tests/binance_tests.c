@@ -57,9 +57,13 @@ static bool same_bytes(dd_view_u8 a, dd_view_u8 b)
 	return a.len == b.len && (a.len == 0 || memcmp(a.p, b.p, a.len) == 0);
 }
 
-static void flip(uint8_t* p, uint32_t mask)
+static void flip(uint8_t* p, size_t at, uint32_t mask)
 {
-	*p = (uint8_t)(*p ^ mask);
+	if (p == NULL)
+	{
+		return;
+	}
+	p[at] = (uint8_t)(p[at] ^ mask);
 }
 
 static dd_view_u8 fixture(kit* k, const char* name)
@@ -846,9 +850,9 @@ static void archive_envelope(kit* k, const pa_binance_file* f, const pa_binance_
 	}
 	fetch_case(k, f, bytes_view(&zip), &sidecar, NULL, DD_OK, 1);
 	/* An incorrect checksum wins over invalid ZIP magic. */
-	flip(&zip.p[0], 1);
+	flip(zip.p, 0, 1);
 	fetch_case(k, f, bytes_view(&zip), &sidecar, NULL, DD_CHANGED, 0);
-	flip(&zip.p[0], 1);
+	flip(zip.p, 0, 1);
 	/* Without its newline, and with CRLF. */
 	--checksum.len;
 	sidecar = bytes_view(&checksum);
@@ -873,38 +877,38 @@ static void archive_envelope(kit* k, const pa_binance_file* f, const pa_binance_
 	{
 		/* A signed archive with a bad central CRC. */
 		const size_t central = signature(k, bytes_view(&zip), "PK\001\002");
-		flip(&zip.p[central + 16], 1);
+		flip(zip.p, central + 16, 1);
 		fetch_case(k, f, bytes_view(&zip), NULL, NULL, DD_MALFORMED, 0);
-		flip(&zip.p[central + 16], 1);
+		flip(zip.p, central + 16, 1);
 	}
 	{
 		/* A corrupt stored payload or deflate stream, refused for its CRC or its stream, not merely for the CSV it
 		   would make. */
 		const size_t local = signature(k, bytes_view(&zip), "PK\003\004");
 		const size_t offset = local + 30 + little16(zip.p + local + 26) + little16(zip.p + local + 28);
-		flip(&zip.p[offset], 64);
+		flip(zip.p, offset, 64);
 		fetch_case(k, f, bytes_view(&zip), NULL, NULL, DD_MALFORMED, 0);
 		download_case(k, f, bytes_view(&zip), DD_MALFORMED);
-		flip(&zip.p[offset], 64);
+		flip(zip.p, offset, 64);
 	}
 	{
 		const size_t descriptor = signature(k, bytes_view(&zip), "PK\007\010");
-		flip(&zip.p[descriptor + 4], 1);
+		flip(zip.p, descriptor + 4, 1);
 		fetch_case(k, f, bytes_view(&zip), NULL, NULL, DD_MALFORMED, 0);
-		flip(&zip.p[descriptor + 4], 1);
+		flip(zip.p, descriptor + 4, 1);
 		/* A descriptor's length says whether it is signed, so one whose signature is spoilt is neither. */
-		flip(&zip.p[descriptor + 3], 1);
+		flip(zip.p, descriptor + 3, 1);
 		fetch_case(k, f, bytes_view(&zip), NULL, NULL, DD_MALFORMED, 0);
-		flip(&zip.p[descriptor + 3], 1);
+		flip(zip.p, descriptor + 3, 1);
 	}
 	{
 		/* Without a descriptor, the local header's CRC and sizes must be the central directory's. */
 		dd_memory_file sized = zip_csv_as(k, f, csv, compression, false);
 		fetch_case(k, f, bytes_view(&sized), NULL, NULL, DD_OK, 1);
-		flip(&sized.p[14], 1);
+		flip(sized.p, 14, 1);
 		fetch_case(k, f, bytes_view(&sized), NULL, NULL, DD_MALFORMED, 0);
-		flip(&sized.p[14], 1);
-		flip(&sized.p[22], 1);
+		flip(sized.p, 14, 1);
+		flip(sized.p, 22, 1);
 		fetch_case(k, f, bytes_view(&sized), NULL, NULL, DD_MALFORMED, 0);
 	}
 	{

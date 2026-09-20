@@ -13,8 +13,8 @@ enum
 	PA_BARS_VERSION = 1
 };
 
-/* Binance publishes at most a few days of continuous silence; anything larger is a hole in the archive rather than a
-   quiet market. */
+/* Binance publishes at most a few days of continuous silence. A hole of this many bars or more is in the archive, not a
+   quiet market, so the import refuses it rather than filling it or joining its two sides as one step. */
 #define PA_MAX_FILL_BARS INT64_C(400000)
 
 void pa_market_default(pa_market* m)
@@ -485,20 +485,27 @@ static void pa_builder_advance(pa_builder* b, int64_t slot, double price)
 	pa_builder_close_bar(b);
 
 	const int64_t gap = slot - b->slot - 1;
-	if (gap > 0 && gap < PA_MAX_FILL_BARS)
+	if (gap >= PA_MAX_FILL_BARS)
 	{
-		for (int64_t i = 1; i <= gap; i += 1)
+		/* The loader that pushed this bar refuses the file; nothing more is built from it. */
+		if (b->gap_bars == 0)
 		{
-			pa_bar quiet;
-			memset(&quiet, 0, sizeof quiet);
-			quiet.time = (b->slot + i) * b->interval_ms;
-			quiet.open = carry;
-			quiet.high = carry;
-			quiet.low = carry;
-			quiet.close = carry;
-			quiet.filled = 1;
-			pa_builder_append(b, &quiet);
+			b->gap_bars = gap;
+			b->gap_time = (b->slot + 1) * b->interval_ms;
 		}
+		return;
+	}
+	for (int64_t i = 1; i <= gap; i += 1)
+	{
+		pa_bar quiet;
+		memset(&quiet, 0, sizeof quiet);
+		quiet.time = (b->slot + i) * b->interval_ms;
+		quiet.open = carry;
+		quiet.high = carry;
+		quiet.low = carry;
+		quiet.close = carry;
+		quiet.filled = 1;
+		pa_builder_append(b, &quiet);
 	}
 	pa_builder_open_bar(b, slot, price);
 }
@@ -587,42 +594,34 @@ void pa_builder_take(pa_builder* b, pa_series* s)
 	b->cap = 0;
 }
 
-/* Why the builder stopped: memory, or a bar whose trade count an int32 cannot hold. */
-static dd_status pa_builder_fail(const pa_builder* b, dd_error* err)
+/* Whether the builder has stopped taking input: memory ran out, a bar's trade count overflowed, or a hole was reached. */
+static bool pa_builder_refused(const pa_builder* b)
 {
-	return b->failed
-	           ? pa_fail(err, DD_NO_MEMORY, "out of memory building bars")
-	           : pa_fail(err, DD_TOO_LARGE, "a bar would count more than 2147483647 trades; use a shorter interval");
+	return b->failed || b->overflow || b->gap_bars != 0;
+}
+
+/* Why the builder stopped. Called once pa_builder_refused, so the first reason that holds is the one reported. */
+static dd_status pa_builder_fail(const pa_builder* b, const char* path, dd_error* err)
+{
+	if (b->failed)
+	{
+		return pa_fail(err, DD_NO_MEMORY, "out of memory building bars");
+	}
+	if (b->overflow)
+	{
+		return pa_fail(err, DD_TOO_LARGE, "a bar would count more than 2147483647 trades; use a shorter interval");
+	}
+	char when[PA_TIME_TEXT];
+	char message[PA_PATH + 160];
+	pa_format_time_ms(b->gap_time, when);
+	snprintf(message, sizeof message,
+	         "%s: a hole of %" PRId64 " bars from %s reaches the %" PRId64
+	         "-bar fill limit; import the missing archives",
+	         path, b->gap_bars, when, PA_MAX_FILL_BARS);
+	return pa_fail(err, DD_LIMIT, message);
 }
 
 /* ---- Binance CSV ------------------------------------------------------------------------------------------------- */
-
-/* Up to n numbers separated by commas, as strtod reads them: how many were found, and *rest after the last. */
-static int pa_scan_fields(const char* line, const char* end, double* field, int n, const char** rest)
-{
-	const char* p = line;
-	int found = 0;
-	for (; found < n; found += 1)
-	{
-		const char* next = p;
-		field[found] = pa_scan_real(p, end, &next);
-		if (next == p)
-		{
-			break;
-		}
-		p = next;
-		if (p < end && *p == ',')
-		{
-			p += 1;
-		}
-		else if (found < n - 1)
-		{
-			break;
-		}
-	}
-	*rest = p;
-	return found;
-}
 
 static dd_status pa_cannot_open(const char* path, dd_error* err)
 {
@@ -653,10 +652,59 @@ static bool pa_csv_boolean(dd_string text, bool* value)
 	return false;
 }
 
+/* Binance CSVs state epoch milliseconds, except spot archives from 2025, which state microseconds. The unit is read from
+   the digits: 13 are milliseconds and 16 are microseconds, and both reach from 2001 to 2286, so no value is in both. Any
+   other form is refused, and so is a file whose timestamps mix the two. Microseconds lose their sub-millisecond digits,
+   which never carries a time into the next millisecond. */
+typedef enum pa_time_unit
+{
+	PA_TIME_UNKNOWN,
+	PA_TIME_MILLIS,
+	PA_TIME_MICROS
+} pa_time_unit;
+
+/* One timestamp cell as epoch milliseconds. *unit is the file's unit so far: the first cell sets it, and a cell of the
+   other unit is refused. */
+static bool pa_csv_time(dd_string cell, pa_time_unit* unit, int64_t* ms)
+{
+	if (cell.len != 13 && cell.len != 16)
+	{
+		return false;
+	}
+	for (size_t i = 0; i < cell.len; i += 1)
+	{
+		if (cell.p[i] < '0' || cell.p[i] > '9')
+		{
+			return false;
+		}
+	}
+	const pa_time_unit found = cell.len == 13 ? PA_TIME_MILLIS : PA_TIME_MICROS;
+	int64_t value = 0;
+	if ((*unit != PA_TIME_UNKNOWN && *unit != found) || !pa_parse_i64(cell, &value))
+	{
+		return false;
+	}
+	*unit = found;
+	*ms = found == PA_TIME_MILLIS ? value : value / INT64_C(1000);
+	return true;
+}
+
+static dd_status pa_binance_time_fail(const char* path, size_t row, dd_string cell, dd_error* err)
+{
+	char message[PA_PATH + 160];
+	const size_t shown = cell.len < 24 ? cell.len : 24;
+	snprintf(message, sizeof message,
+	         "%s:%zu: timestamp %.*s is neither 13-digit milliseconds nor 16-digit microseconds, or differs from the "
+	         "file's unit",
+	         path, row, (int)shown, cell.p != NULL ? (const char*)cell.p : "");
+	return pa_fail(err, DD_INVALID_ARGUMENT, message);
+}
+
 static dd_status pa_load_trade_lines(pa_lines* lines, const char* path, pa_builder* b, size_t* rows, dd_error* err)
 {
 	bool first = true;
 	size_t row = 0;
+	pa_time_unit unit = PA_TIME_UNKNOWN;
 	for (;;)
 	{
 		char* line = NULL;
@@ -698,12 +746,16 @@ static dd_status pa_load_trade_lines(pa_lines* lines, const char* path, pa_build
 		bool buyer_is_maker = false;
 		bool best_match = false;
 		if (!pa_split_cells(text, ',', cells, 7, &count) || (count != 6 && count != 7) ||
-		    !pa_parse_i64(cells[0], &id) || id < 0 || !pa_parse_i64(cells[4], &time_ms) || time_ms <= 0 ||
-		    !pa_parse_real(cells[1], &price) || !isfinite(price) || price <= 0.0 || !pa_parse_real(cells[2], &qty) ||
-		    !isfinite(qty) || qty < 0.0 || !pa_parse_real(cells[3], &quote) || !isfinite(quote) || quote < 0.0 ||
+		    !pa_parse_i64(cells[0], &id) || id < 0 || !pa_parse_real(cells[1], &price) || !isfinite(price) ||
+		    price <= 0.0 || !pa_parse_real(cells[2], &qty) || !isfinite(qty) || qty < 0.0 ||
+		    !pa_parse_real(cells[3], &quote) || !isfinite(quote) || quote < 0.0 ||
 		    !pa_csv_boolean(cells[5], &buyer_is_maker) || (count == 7 && !pa_csv_boolean(cells[6], &best_match)))
 		{
 			return pa_binance_row_fail(path, row, err);
+		}
+		if (!pa_csv_time(cells[4], &unit, &time_ms))
+		{
+			return pa_binance_time_fail(path, row, cells[4], err);
 		}
 		if (quote == 0.0)
 		{
@@ -732,9 +784,9 @@ static dd_status pa_load_trade_lines(pa_lines* lines, const char* path, pa_build
 		}
 		pa_builder_push(b, time_ms, price, qty, quote, buyer_is_maker);
 		*rows += 1;
-		if (b->failed || b->overflow)
+		if (pa_builder_refused(b))
 		{
-			return pa_builder_fail(b, err);
+			return pa_builder_fail(b, path, err);
 		}
 	}
 }
@@ -805,6 +857,7 @@ static dd_status pa_load_kline_lines(pa_lines* lines, const char* path, pa_build
 	bool first = true;
 	size_t row = 0;
 	int64_t span = 0;
+	pa_time_unit unit = PA_TIME_UNKNOWN;
 	for (;;)
 	{
 		char* line = NULL;
@@ -846,8 +899,19 @@ static dd_status pa_load_kline_lines(pa_lines* lines, const char* path, pa_build
 		{
 			valid = pa_parse_real(cells[i], &field[i]) && isfinite(field[i]);
 		}
-		if (!valid || !pa_parse_i64(cells[0], &time) || time <= 0 || !pa_parse_i64(cells[6], &close_time) ||
-		    close_time < time || !pa_parse_i64(cells[8], &trades) || trades < 0 || trades > INT32_MAX)
+		if (!valid || !pa_parse_i64(cells[8], &trades) || trades < 0 || trades > INT32_MAX)
+		{
+			return pa_binance_row_fail(path, row, err);
+		}
+		if (!pa_csv_time(cells[0], &unit, &time))
+		{
+			return pa_binance_time_fail(path, row, cells[0], err);
+		}
+		if (!pa_csv_time(cells[6], &unit, &close_time))
+		{
+			return pa_binance_time_fail(path, row, cells[6], err);
+		}
+		if (close_time < time)
 		{
 			return pa_binance_row_fail(path, row, err);
 		}
@@ -896,9 +960,9 @@ static dd_status pa_load_kline_lines(pa_lines* lines, const char* path, pa_build
 			return pa_fail(err, DD_INVALID_ARGUMENT, buf);
 		}
 		*rows += 1;
-		if (b->failed || b->overflow)
+		if (pa_builder_refused(b))
 		{
-			return pa_builder_fail(b, err);
+			return pa_builder_fail(b, path, err);
 		}
 	}
 }
@@ -925,6 +989,7 @@ int64_t pa_kline_interval_ms(const char* path, const dd_allocator* alloc)
 		return 0;
 	}
 	int64_t result = 0;
+	pa_time_unit unit = PA_TIME_UNKNOWN;
 	for (;;)
 	{
 		char* line = NULL;
@@ -939,14 +1004,15 @@ int64_t pa_kline_interval_ms(const char* path, const dd_allocator* alloc)
 			continue;
 		}
 		/* open_time,open,high,low,close,volume,close_time,... */
-		double field[7] = {0};
-		const char* rest = NULL;
-		const int found = pa_scan_fields(line, line + len, field, 7, &rest);
-		/* Binance closes a kline one millisecond before the next one opens. */
-		const double span = field[6] - field[0] + 1.0;
-		if (found == 7 && isfinite(span) && span >= 1.0 && span < 9.2e18)
+		dd_string cells[12];
+		size_t count = 0;
+		int64_t open = 0;
+		int64_t close = 0;
+		if (pa_split_cells(dd_string_make((const uint8_t*)line, len), ',', cells, 12, &count) && count >= 7 &&
+		    pa_csv_time(cells[0], &unit, &open) && pa_csv_time(cells[6], &unit, &close) && close >= open)
 		{
-			result = (int64_t)span;
+			/* Binance closes a kline one millisecond before the next one opens. */
+			result = close - open + 1;
 			break;
 		}
 	}

@@ -14,6 +14,8 @@
 
 #include "libdesktop/sys/file.h"
 
+#include <inttypes.h>
+
 static pa_bar candle(int64_t time, double close)
 {
 	pa_bar b;
@@ -450,14 +452,9 @@ static void market_manifest_precision(dd_test* t)
 	pa_manifest_free(&manifest);
 }
 
-static void market_experiment_allocation(dd_test* t)
+/* 2200 generic bars, fifteen minutes apart, each with its session: a walk of two folds at 20 bars each. */
+static bool write_walk_bars(dd_test* t, const char* path)
 {
-	char folder[PA_PATH];
-	char path[PA_PATH];
-	if (!pa_test_folder(t, folder) || !pa_test_path(t, folder, "bars.bin", path))
-	{
-		return;
-	}
 	pa_series series;
 	pa_series_init(&series, t->alloc);
 	series.interval_ms = 900000;
@@ -472,7 +469,18 @@ static void market_experiment_allocation(dd_test* t)
 	dd_error err = {DD_OK, {0}};
 	ready = DD_EXPECT(t, ready) && DD_EXPECT_OK(t, pa_write_bars(path, &series, &err));
 	pa_series_free(&series);
-	if (ready)
+	return ready;
+}
+
+static void market_experiment_allocation(dd_test* t)
+{
+	char folder[PA_PATH];
+	char path[PA_PATH];
+	if (!pa_test_folder(t, folder) || !pa_test_path(t, folder, "bars.bin", path))
+	{
+		return;
+	}
+	if (write_walk_bars(t, path))
 	{
 		pa_experiment_config config = pa_experiment_config_default();
 		snprintf(config.bars_path, sizeof config.bars_path, "%s", path);
@@ -480,14 +488,14 @@ static void market_experiment_allocation(dd_test* t)
 		snprintf(config.agent, sizeof config.agent, "%s", "long");
 		config.train_bars = 20;
 		config.test_bars = 20;
-		config.gap_bars = 0;
+		config.gap_bars = 1;
 		config.seeds = 1;
 		bool reached_seeds = false;
 		const uint64_t live = t->tally.live_count;
 		for (uint64_t nth = 1; !reached_seeds && nth <= 64; nth += 1)
 		{
 			dd_tally_refuse_nth(&t->tally, nth);
-			err = (dd_error){DD_OK, {0}};
+			dd_error err = {DD_OK, {0}};
 			const int32_t code = pa_run_experiment(&config, t->alloc, &err, NULL);
 			t->tally.refuse_at = 0;
 			DD_EXPECT_EQ_U64(t, live, t->tally.live_count);
@@ -649,6 +657,372 @@ static void market_binance_csv(dd_test* t)
 	size_t rows = 0;
 	DD_EXPECT_STATUS(t, DD_TOO_LARGE, pa_load_klines_csv(path, &builder, &rows, &err));
 	pa_builder_free(&builder);
+	pa_test_folder_remove(t, folder);
+}
+
+/* Whether two builders hold the same bars, bit for bit. */
+static bool same_bars(const pa_builder* a, const pa_builder* b)
+{
+	return a->count == b->count && (a->count == 0 || memcmp(a->bars, b->bars, a->count * sizeof(pa_bar)) == 0);
+}
+
+/* Writes text as the file at path, then loads it into b as klines or as trades. */
+static dd_status load_text(const char* path, const char* text, bool klines, pa_builder* b, size_t* rows, dd_error* err)
+{
+	const dd_status st = pa_write_file(path, pa_bytes(text, strlen(text)), err);
+	if (st != DD_OK)
+	{
+		return st;
+	}
+	return klines ? pa_load_klines_csv(path, b, rows, err) : pa_load_trades_csv(path, b, rows, err);
+}
+
+/* Binance's spot archives from 2025 state microseconds, and the importer reads every archive in the milliseconds the bar
+   builder counts in. The same instants in either unit make the same bars, a daily archive in microseconds joins a monthly
+   one in milliseconds, and a file whose stamps are in neither unit, or in both, is refused by name. */
+static void market_binance_units(dd_test* t)
+{
+	char folder[PA_PATH];
+	char path[PA_PATH];
+	if (!pa_test_folder(t, folder) || !pa_test_path(t, folder, "input.csv", path))
+	{
+		return;
+	}
+	static const char trades_us[] = "id,price,qty,quoteQty,time,isBuyerMaker,isBestMatch\n"
+									"1,100,1,100,1735689600123456,false,true\n"
+									"2,101,2,202,1735689600999999,true,false\n"
+									"3,102,1,102,1735689660000000,false,true\n";
+	static const char trades_ms[] = "1,100,1,100,1735689600123,false,true\n"
+									"2,101,2,202,1735689600999,true,false\n"
+									"3,102,1,102,1735689660000,false,true\n";
+	static const char klines_us[] = "1735689600000000,100,101,99,100,10,1735689659999999,1000,10,5,500,0\n"
+									"1735689660000000,100,101,99,100,10,1735689719999999,1000,10,5,500,0\n";
+	static const char klines_ms[] = "1735689600000,100,101,99,100,10,1735689659999,1000,10,5,500,0\n"
+									"1735689660000,100,101,99,100,10,1735689719999,1000,10,5,500,0\n";
+	static const char monthly_ms[] = "1735603200000,100,101,99,100,10,1735603259999,1000,10,5,500,0\n"
+									 "1735603260000,100,101,99,100,10,1735603319999,1000,10,5,500,0\n";
+	dd_error err = {DD_OK, {0}};
+	size_t rows = 0;
+	pa_builder us;
+	pa_builder ms;
+	pa_builder_init(&us, 60000, t->alloc);
+	pa_builder_init(&ms, 60000, t->alloc);
+	if (DD_EXPECT_OK(t, load_text(path, trades_us, false, &us, &rows, &err)) && DD_EXPECT_EQ_U64(t, 3, rows) &&
+	    DD_EXPECT_OK(t, load_text(path, trades_ms, false, &ms, &rows, &err)) && DD_EXPECT_EQ_U64(t, 3, rows))
+	{
+		pa_builder_finish(&us);
+		pa_builder_finish(&ms);
+		DD_EXPECT_EQ_U64(t, 2, us.count);
+		DD_EXPECT(t, same_bars(&us, &ms));
+	}
+	pa_builder_free(&us);
+	pa_builder_free(&ms);
+
+	/* Klines in microseconds keep their native interval in milliseconds, and make the bars of the same klines in ms. */
+	pa_builder_init(&us, 60000, t->alloc);
+	pa_builder_init(&ms, 60000, t->alloc);
+	if (DD_EXPECT_OK(t, load_text(path, klines_us, true, &us, &rows, &err)))
+	{
+		DD_EXPECT_EQ_I64(t, 60000, pa_kline_interval_ms(path, t->alloc));
+	}
+	if (DD_EXPECT_OK(t, load_text(path, klines_ms, true, &ms, &rows, &err)))
+	{
+		DD_EXPECT_EQ_I64(t, 60000, pa_kline_interval_ms(path, t->alloc));
+		pa_builder_finish(&us);
+		pa_builder_finish(&ms);
+		DD_EXPECT(t, same_bars(&us, &ms) && us.count == 2);
+	}
+	pa_builder_free(&us);
+	pa_builder_free(&ms);
+
+	/* A monthly archive in milliseconds, then a daily one in microseconds, is the same series as both in milliseconds; the
+	   1438 minutes between them are filled as any hole inside the limit is. */
+	pa_builder mixed;
+	pa_builder plain;
+	pa_builder_init(&mixed, 60000, t->alloc);
+	pa_builder_init(&plain, 60000, t->alloc);
+	if (DD_EXPECT_OK(t, load_text(path, monthly_ms, true, &mixed, &rows, &err)) &&
+	    DD_EXPECT_OK(t, load_text(path, klines_us, true, &mixed, &rows, &err)) &&
+	    DD_EXPECT_OK(t, load_text(path, monthly_ms, true, &plain, &rows, &err)) &&
+	    DD_EXPECT_OK(t, load_text(path, klines_ms, true, &plain, &rows, &err)))
+	{
+		pa_builder_finish(&mixed);
+		pa_builder_finish(&plain);
+		DD_EXPECT_EQ_U64(t, 1442, mixed.count);
+		DD_EXPECT(t, same_bars(&mixed, &plain));
+	}
+	pa_builder_free(&mixed);
+	pa_builder_free(&plain);
+
+	/* A file that mixes the units, and a timestamp that is neither 13 nor 16 digits, are refused by name. The first row
+	   sets the file's unit; a seconds or nanosecond stamp is never read as a millisecond one shifted by 1000 or 1e6. */
+	static const char* const refused_trades[] = {
+		"1,100,1,100,1735689600123,false,true\n2,101,2,202,1735689600999999,true,false\n",
+		"1,100,1,100,1735689600,false,true\n",
+		"1,100,1,100,1735689600123456789,false,true\n",
+		"1,100,1,100,1735689600123.5,false,true\n",
+	};
+	for (size_t i = 0; i < sizeof refused_trades / sizeof refused_trades[0]; i += 1)
+	{
+		pa_builder_init(&us, 60000, t->alloc);
+		rows = 0;
+		if (DD_EXPECT_STATUS(t, DD_INVALID_ARGUMENT, load_text(path, refused_trades[i], false, &us, &rows, &err)))
+		{
+			DD_EXPECT(t, strstr(err.text, "neither 13-digit milliseconds nor 16-digit microseconds") != NULL);
+		}
+		DD_EXPECT_EQ_U64(t, i == 0 ? 1 : 0, rows);
+		pa_builder_free(&us);
+	}
+	const char* refused_klines[] = {
+		"1735689600000000,100,101,99,100,10,1735689659999,1000,10,5,500,0\n",
+		"1735689600,100,101,99,100,10,1735689659,1000,10,5,500,0\n",
+	};
+	for (size_t i = 0; i < sizeof refused_klines / sizeof refused_klines[0]; i += 1)
+	{
+		pa_builder_init(&us, 60000, t->alloc);
+		rows = 0;
+		DD_EXPECT_STATUS(t, DD_INVALID_ARGUMENT, load_text(path, refused_klines[i], true, &us, &rows, &err));
+		DD_EXPECT_EQ_U64(t, 0, rows);
+		pa_builder_free(&us);
+	}
+	pa_test_folder_remove(t, folder);
+}
+
+/* A hole of 400000 bars or more is refused with DD_LIMIT, where a shorter one is filled with flat bars; it is never joined
+   as one step, which would credit a return across the hole to a single bar. */
+static void market_binance_gap(dd_test* t)
+{
+	char folder[PA_PATH];
+	char path[PA_PATH];
+	if (!pa_test_folder(t, folder) || !pa_test_path(t, folder, "gap.csv", path))
+	{
+		return;
+	}
+	const int64_t start = INT64_C(1735689600000);
+	const int64_t minute = INT64_C(60000);
+	char text[256];
+	dd_error err = {DD_OK, {0}};
+	size_t rows = 0;
+	pa_builder b;
+
+	snprintf(text, sizeof text, "1,100,1,100,%" PRId64 ",false\n2,101,1,101,%" PRId64 ",false\n", start,
+	         start + 400000 * minute);
+	pa_builder_init(&b, minute, t->alloc);
+	if (DD_EXPECT_OK(t, load_text(path, text, false, &b, &rows, &err)))
+	{
+		pa_builder_finish(&b);
+		DD_EXPECT(t, rows == 2 && b.count == 400001 && b.bars[400000].filled == 0 && b.bars[1].filled == 1);
+	}
+	pa_builder_free(&b);
+
+	snprintf(text, sizeof text, "1,100,1,100,%" PRId64 ",false\n2,101,1,101,%" PRId64 ",false\n", start,
+	         start + 400001 * minute);
+	pa_builder_init(&b, minute, t->alloc);
+	if (DD_EXPECT_STATUS(t, DD_LIMIT, load_text(path, text, false, &b, &rows, &err)))
+	{
+		DD_EXPECT(t, strstr(err.text, "reaches the 400000-bar fill limit") != NULL);
+	}
+	pa_builder_free(&b);
+
+	snprintf(text, sizeof text,
+	         "1735689600000,100,101,99,100,10,1735689659999,1000,10,5,500,0\n"
+	         "%" PRId64 ",100,101,99,100,10,%" PRId64 ",1000,10,5,500,0\n",
+	         start + 400001 * minute, start + 400002 * minute - 1);
+	pa_builder_init(&b, minute, t->alloc);
+	DD_EXPECT_STATUS(t, DD_LIMIT, load_text(path, text, true, &b, &rows, &err));
+	pa_builder_free(&b);
+	pa_test_folder_remove(t, folder);
+}
+
+/* The episode's liquidation is charged in the reward and in the cost log for every bar format. A learner holding into the
+   end of an episode is charged what the log records, so the reward and the log agree for Binance as for generic data. */
+static void market_terminal_reward(dd_test* t)
+{
+	for (int32_t format = 0; format < 2; format += 1)
+	{
+		pa_bar bars[] = {candle(0, 100.0), candle(900000, 101.0), candle(1800000, 102.0), candle(2700000, 103.0)};
+		pa_series series = {.bars = bars, .count = 4, .interval_ms = 900000, .generic = format == 1, .alloc = t->alloc};
+		double inputs[4] = {0};
+		pa_features features = {.columns = 1, .data = inputs};
+		const pa_env_config config = pa_env_config_default();
+		pa_env env;
+		dd_error err = {DD_OK, {0}};
+		if (DD_EXPECT_OK(t, pa_env_init(&env, &series, &features, &config, &err)))
+		{
+			bool done = false;
+			pa_env_reset(&env, 0, 2);
+			const double entry = pa_env_step(&env, pa_position_to_action(1), &done);
+			DD_EXPECT(t, !done && env.last_cost == env.cost_per_unit);
+			DD_EXPECT(t, fabs(entry - (log(101.0 / 100.0) - env.cost_per_unit)) < 1e-12);
+			const double last = pa_env_step(&env, pa_position_to_action(1), &done);
+			DD_EXPECT(t, done && env.position == 0 && env.last_units == 1.0);
+			DD_EXPECT(t, env.last_cost == env.cost_per_unit && fabs(last - (env.last_gross - env.last_cost)) < 1e-14);
+			pa_env_free(&env);
+		}
+	}
+}
+
+/* The number of runs under root that list shows. */
+static size_t count_runs(dd_test* t, const char* root)
+{
+	pa_names runs;
+	pa_names_init(&runs, t->alloc);
+	pa_list_runs(root, &runs);
+	const size_t count = runs.count;
+	pa_names_free(&runs);
+	return count;
+}
+
+/* list, report and verify take a run as complete by its manifest, so the manifest is published whole, never over another,
+   and as a file a run is complete by: a staged one a crash left behind is not published over, and does not complete it. */
+static void market_manifest_publication(dd_test* t)
+{
+	char folder[PA_PATH];
+	char manifest[PA_PATH];
+	char staged[PA_PATH];
+	pa_run_writer writer;
+	pa_run_writer stale;
+	dd_error err = {DD_OK, {0}};
+	if (!pa_test_folder(t, folder))
+	{
+		return;
+	}
+	pa_run_writer_init(&writer, t->alloc);
+	if (DD_EXPECT_OK(t, pa_run_writer_open(&writer, folder, "complete", &err)) &&
+	    DD_EXPECT(t, pa_run_writer_path(&writer, "manifest.txt", manifest)))
+	{
+		DD_EXPECT_EQ_U64(t, 0, count_runs(t, folder));
+		pa_manifest_set(&writer.manifest, "agent", "long");
+		pa_manifest_set(&writer.manifest, "folds", "2");
+		DD_EXPECT(t, pa_run_writer_write_manifest(&writer));
+		DD_EXPECT_EQ_U64(t, 1, count_runs(t, folder));
+		DD_EXPECT(t, pa_path_exists(manifest));
+		uint8_t* bytes = NULL;
+		size_t size = 0;
+		if (DD_EXPECT_OK(t, pa_read_file(manifest, t->alloc, &bytes, &size, &err)))
+		{
+			DD_EXPECT(t, size == 19 && memcmp(bytes, "agent=long\nfolds=2\n", 19) == 0);
+			dd_free(t->alloc, bytes, size + 1);
+		}
+		pa_manifest_set(&writer.manifest, "folds", "9");
+		DD_EXPECT(t, !pa_run_writer_write_manifest(&writer));
+		DD_EXPECT(t, pa_run_writer_path(&writer, "manifest.txt.part", staged) && !pa_path_exists(staged));
+	}
+	pa_run_writer_free(&writer);
+
+	pa_run_writer_init(&stale, t->alloc);
+	char stale_manifest[PA_PATH];
+	if (DD_EXPECT_OK(t, pa_run_writer_open(&stale, folder, "interrupted", &err)) &&
+	    DD_EXPECT(t, pa_run_writer_path(&stale, "manifest.txt.part", staged)) &&
+	    DD_EXPECT(t, pa_run_writer_path(&stale, "manifest.txt", stale_manifest)) &&
+	    DD_EXPECT_OK(t, pa_write_file(staged, pa_bytes("agent=lo", 8), &err)))
+	{
+		pa_manifest_set(&stale.manifest, "agent", "long");
+		DD_EXPECT(t, !pa_run_writer_write_manifest(&stale));
+		DD_EXPECT(t, !pa_path_exists(stale_manifest));
+	}
+	pa_run_writer_free(&stale);
+	DD_EXPECT_EQ_U64(t, 1, count_runs(t, folder));
+	pa_test_folder_remove(t, folder);
+}
+
+/* Every allocation of a walk is refused in turn, the walk's own count taken from a run that is not refused. A refused walk
+   must leave no run that list shows, since its manifest is the last thing a run writes; a walk that still completes must
+   leave exactly one. */
+static void market_failed_walk(dd_test* t)
+{
+	char folder[PA_PATH];
+	char path[PA_PATH];
+	if (!pa_test_folder(t, folder) || !pa_test_path(t, folder, "bars.bin", path))
+	{
+		return;
+	}
+	if (write_walk_bars(t, path))
+	{
+		pa_experiment_config config = pa_experiment_config_default();
+		snprintf(config.bars_path, sizeof config.bars_path, "%s", path);
+		snprintf(config.agent, sizeof config.agent, "%s", "long");
+		config.train_bars = 100;
+		config.test_bars = 200;
+		config.gap_bars = 1;
+		config.seeds = 1;
+		char root[PA_PATH];
+		if (pa_test_path(t, folder, "unrefused", root))
+		{
+			snprintf(config.runs_root, sizeof config.runs_root, "%s", root);
+			const uint64_t asked = t->tally.asked;
+			dd_error err = {DD_OK, {0}};
+			DD_EXPECT(t, pa_run_experiment(&config, t->alloc, &err, NULL) != 2);
+			const uint64_t allocations = t->tally.asked - asked;
+			DD_EXPECT(t, allocations > 0 && count_runs(t, root) == 1);
+			const uint64_t live = t->tally.live_count;
+			uint64_t refused = 0;
+			for (uint64_t nth = 1; nth <= allocations; nth += 1)
+			{
+				char each[PA_PATH];
+				char name[32];
+				snprintf(name, sizeof name, "refused-%" PRIu64, nth);
+				if (!pa_test_path(t, folder, name, each))
+				{
+					break;
+				}
+				snprintf(config.runs_root, sizeof config.runs_root, "%s", each);
+				dd_tally_refuse_nth(&t->tally, nth);
+				err = (dd_error){DD_OK, {0}};
+				const int32_t code = pa_run_experiment(&config, t->alloc, &err, NULL);
+				t->tally.refuse_at = 0;
+				DD_EXPECT_EQ_U64(t, live, t->tally.live_count);
+				if (code == 2)
+				{
+					refused += 1;
+					DD_EXPECT_EQ_U64(t, 0, count_runs(t, each));
+				}
+				else
+				{
+					DD_EXPECT_EQ_U64(t, 1, count_runs(t, each));
+				}
+			}
+			DD_EXPECT(t, refused > 0);
+		}
+	}
+	pa_test_folder_remove(t, folder);
+}
+
+/* A walk needs a gap of at least one bar. With none, a window's last decision earns its return onto the next window's first
+   bar, so the refusal happens before any run directory exists. */
+static void market_walk_gap(dd_test* t)
+{
+	char folder[PA_PATH];
+	char path[PA_PATH];
+	if (!pa_test_folder(t, folder) || !pa_test_path(t, folder, "bars.bin", path))
+	{
+		return;
+	}
+	if (write_walk_bars(t, path))
+	{
+		pa_experiment_config config = pa_experiment_config_default();
+		snprintf(config.bars_path, sizeof config.bars_path, "%s", path);
+		snprintf(config.agent, sizeof config.agent, "%s", "long");
+		config.train_bars = 20;
+		config.test_bars = 20;
+		config.seeds = 1;
+		const int32_t gaps[] = {0, -1};
+		const char* names[] = {"zero", "negative"};
+		for (size_t i = 0; i < 2; i += 1)
+		{
+			char root[PA_PATH];
+			if (!pa_test_path(t, folder, names[i], root))
+			{
+				break;
+			}
+			snprintf(config.runs_root, sizeof config.runs_root, "%s", root);
+			config.gap_bars = gaps[i];
+			dd_error err = {DD_OK, {0}};
+			DD_EXPECT_EQ_I64(t, 2, pa_run_experiment(&config, t->alloc, &err, NULL));
+			DD_EXPECT(t, strstr(err.text, "--gap must be at least 1 bar") != NULL);
+			DD_EXPECT(t, !pa_path_exists(root));
+		}
+	}
 	pa_test_folder_remove(t, folder);
 }
 
@@ -814,6 +1188,12 @@ static const dd_test_case market_cases[] = {
 	{"experiment_allocation", market_experiment_allocation},
 	{"run_equity", market_run_equity},
 	{"binance_csv", market_binance_csv},
+	{"binance_units", market_binance_units},
+	{"binance_gap", market_binance_gap},
+	{"terminal_reward", market_terminal_reward},
+	{"manifest_publication", market_manifest_publication},
+	{"failed_walk", market_failed_walk},
+	{"walk_gap", market_walk_gap},
 };
 
 extern const dd_test_suite pa_market_suite;

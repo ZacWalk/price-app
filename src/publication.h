@@ -21,6 +21,10 @@ typedef dd_status (*pa_publication_observer)(void* context, pa_publication_phase
 dd_status pa_publish_download(const char* destination, dd_view_u8 bytes, bool force, pa_publication_observer observer,
                               void* context, dd_error* err);
 
+/* Publishes bytes as a file that does not exist yet: staged at path.part (created exclusively and flushed), then moved
+   into place, which never replaces a name that is taken. A reader finds the whole file or none of it. */
+dd_status pa_publish_new(const char* path, dd_view_u8 bytes, dd_error* err);
+
 /* ---- The reservation, fenced in publication_win.c and publication_posix.c ---------------------------------------- */
 
 /* sys has no exclusive lock that holds on POSIX, and no open that refuses a link: an exclusive, link-refusing open of a

@@ -217,6 +217,11 @@ its threshold or the windows on these tables.
 
 ## The DQN
 
+The learners in this section, including the binary64 network below and the five-day reference, were trained on Binance bars
+before the training reward charged the episode-end liquidation. Their evaluation was charged it, so their policies were
+trained on a reward that did not match the log. Runs recorded now carry `reward_costs=entry-switch-and-terminal`, and
+`verify` refuses the earlier ones; the numbers below are those earlier runs and are not reproduced by this revision.
+
 On libnncpu's mlp (`cmlp-f32-scalar-he-splitmix64-v1`), with the breakout rule's ETHUSDT 15m data and windows and
 parameters fixed before scoring (hidden 64,64, two epochs, 3,600-bar episodes, three seeds, 5 bps):
 

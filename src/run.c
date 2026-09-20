@@ -2,6 +2,8 @@
 
 #include "run.h"
 
+#include "publication.h"
+
 #include <inttypes.h>
 #include <stdio.h>
 
@@ -360,6 +362,8 @@ static bool pa_run_writer_emit(pa_run_writer* w, const char* file, pa_text* t, b
 	return pa_run_writer_track(w, ok);
 }
 
+/* list, report and verify take a run as complete by its manifest, so the manifest is published whole, once, and last: the
+   experiment writes it only after everything else the run holds is written and checked. */
 bool pa_run_writer_write_manifest(pa_run_writer* w)
 {
 	pa_text t;
@@ -375,7 +379,12 @@ bool pa_run_writer_write_manifest(pa_run_writer* w)
 		pa_text_cstr(&t, w->manifest.p[i].value);
 		pa_text_char(&t, '\n');
 	}
-	return pa_run_writer_emit(w, "manifest.txt", &t, false);
+	char path[PA_PATH];
+	dd_error e = {DD_OK, {0}};
+	const bool ok = !t.failed && pa_run_writer_path(w, "manifest.txt", path) &&
+	                pa_publish_new(path, pa_bytes(t.p, t.len), &e) == DD_OK;
+	pa_text_free(&t);
+	return pa_run_writer_track(w, ok);
 }
 
 bool pa_run_writer_write_equity(pa_run_writer* w, const pa_trade_log* log)

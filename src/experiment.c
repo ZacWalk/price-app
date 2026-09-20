@@ -955,6 +955,8 @@ static void pa_write_manifest_entries(pa_experiment* x)
 	pa_manifest_set(m, "decision_time", "bar-close");
 	pa_manifest_set(m, "horizon", "next-observed-bar");
 	pa_manifest_set(m, "annualisation", series->generic ? "scored-elapsed-time" : "continuous-interval");
+	/* Every bar format's training reward charges the switches and the episode-end liquidation, as the log does. */
+	pa_manifest_set(m, "reward_costs", "entry-switch-and-terminal");
 	if (series->generic)
 	{
 		pa_manifest_set(m, "source", series->market.source);
@@ -966,7 +968,6 @@ static void pa_write_manifest_entries(pa_experiment* x)
 		pa_manifest_set(m, "exposure_basis", "observed-bars");
 		pa_manifest_set(m, "execution", "decision-close-plus-slippage");
 		pa_manifest_set(m, "carry_costs", "not-modelled");
-		pa_manifest_set(m, "reward_costs", "entry-switch-and-terminal");
 		pa_manifest_set(m, "shuffled_control", "equal-elapsed-duration");
 		pa_manifest_set(m, "rotated_control", "bar-exposure-and-recorded-cost-matched");
 	}
@@ -1267,11 +1268,6 @@ static int32_t pa_experiment_run(pa_experiment* x, dd_error* err, char* director
 	{
 		return pa_refuse(err, "cannot write equity.csv");
 	}
-	pa_write_manifest_entries(x);
-	if (!pa_run_writer_write_manifest(writer))
-	{
-		return pa_refuse(err, "cannot write manifest.txt");
-	}
 	if (!pa_run_writer_ok(writer))
 	{
 		char text[PA_PATH + 128];
@@ -1342,6 +1338,13 @@ static int32_t pa_experiment_run(pa_experiment* x, dd_error* err, char* director
 	pa_text_char(t, '\n');
 	pa_say(t);
 
+	/* The manifest is the run's last file. list, report and verify take a run as complete by it, so a run that fails
+	   anywhere above is left without one. */
+	pa_write_manifest_entries(x);
+	if (!pa_run_writer_write_manifest(writer))
+	{
+		return pa_refuse(err, "cannot write manifest.txt");
+	}
 	if (ensemble_control.sharpe > ensemble_metrics.sharpe && ensemble_control.sharpe > 0.5)
 	{
 		pa_out("\nFAILED CONTROL: the shuffled-return run scores higher than the real one.\n");
@@ -1352,8 +1355,16 @@ static int32_t pa_experiment_run(pa_experiment* x, dd_error* err, char* director
 
 int32_t pa_run_experiment(const pa_experiment_config* config, const dd_allocator* alloc, dd_error* err, char* directory)
 {
-	if (config->train_bars <= 0 || config->test_bars <= 1 || config->valid_bars < 0 || config->gap_bars < 0 ||
-	    config->episode_bars <= 1 || config->epochs <= 0 || config->seeds <= 0 || config->seeds > 1000)
+	/* The gap keeps a window's last decision off the next window's prices: that decision earns its return to the bar
+	   after it, so with no gap it is scored on the next window's first bar, and a negative gap overlaps the windows. */
+	if (config->gap_bars < 1)
+	{
+		return pa_refuse(err,
+		                 "--gap must be at least 1 bar: a window's last decision earns its return to the next bar, "
+		                 "so a gap of 0 scores training on the next window's first bar; a negative gap overlaps them");
+	}
+	if (config->train_bars <= 0 || config->test_bars <= 1 || config->valid_bars < 0 || config->episode_bars <= 1 ||
+	    config->epochs <= 0 || config->seeds <= 0 || config->seeds > 1000)
 	{
 		return pa_refuse(err, "invalid walk-forward windows, epochs or seed count");
 	}

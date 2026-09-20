@@ -1,6 +1,23 @@
 param([Parameter(Mandatory)][string]$Cli, [Parameter(Mandatory)][string]$Directory)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+# A command's argv: the base options, each replaced by the case's own value for it, then the case's stray words. A case is
+# then refused for its own value, never for repeating an option the base already gives.
+function Merge-Options([string]$Command, [System.Collections.IDictionary]$Base, [object[]]$Case) {
+    $options = [ordered]@{}
+    foreach ($key in $Base.Keys) { $options[$key] = $Base[$key] }
+    $words = @()
+    for ($i = 0; $i -lt $Case.Count; $i++) {
+        if ([string]$Case[$i] -like '--*') { $options[[string]$Case[$i]] = $Case[$i + 1]; $i++ }
+        else { $words += [string]$Case[$i] }
+    }
+    $argv = @($Command)
+    foreach ($key in $options.Keys) {
+        $argv += $key
+        if ($null -ne $options[$key]) { $argv += [string]$options[$key] }
+    }
+    return @($argv + $words)
+}
 $root = Join-Path $Directory ([Guid]::NewGuid().ToString('N'))
 $bars = Join-Path $root 'bars.bin'
 & "$PSScriptRoot/fixture.ps1" -Output $bars
@@ -108,18 +125,24 @@ $null = New-Item -ItemType Directory -Force $legacy
 $output = & $Cli verify --run legacy-run --root "$root/legacy" 2>&1 | Out-String
 $checks++
 if ($LASTEXITCODE -ne 2 -or $output -notmatch 'legacy runs require') { throw 'Legacy DQN verify was not explicitly rejected' }
+# A learner recorded before its training reward charged the episode-end liquidation is refused, not re-run to other numbers.
+[IO.File]::WriteAllText("$legacy/manifest.txt", ($text -replace '(?m)^reward_costs=.*\r?\n',''))
+$output = & $Cli verify --run legacy-run --root "$root/legacy" 2>&1 | Out-String
+$checks++
+if ($LASTEXITCODE -ne 2 -or $output -notmatch 'reward contract mismatch') { throw "A learner recorded before its reward contract was not refused:`n$output" }
 [IO.File]::WriteAllText("$legacy/manifest.txt", ($text -replace '(?m)^libcmlp_revision=.*$', ('libcmlp_revision=' + ('0' * 40))))
 $output = & $Cli verify --run legacy-run --root "$root/legacy" 2>&1 | Out-String
 $checks++
 if ($LASTEXITCODE -ne 2 -or $output -notmatch 'mlp library \(libnncpu\) revision mismatch') { throw 'Mismatched library revision was not explicitly rejected' }
-foreach ($args in @(@('--batch','0'), @('--target-sync','0'), @('--lr','NaN'), @('--lr-decay','0'),
+# Each case replaces the base option it names, so it is refused for its own value and not for a repeated option.
+$walkBase = [ordered]@{ '--bars' = $bars; '--agent' = 'dqn'; '--seeds' = '1'; '--train' = '5000'; '--gap' = '300';
+    '--test' = '2000'; '--episode' = '1000'; '--epochs' = '1'; '--hidden' = '8,8'; '--out' = "$root/invalid" }
+foreach ($case in @(@('--batch','0'), @('--target-sync','0'), @('--lr','NaN'), @('--lr-decay','0'),
     @('--seeds','0'), @('--train','-1'), @('--agent','bogus'), @('--agnet','breakout'), @('--hidden','abc'),
     @('--hidden','64,0'), @('--epsilon-decay','-5'), @('stray'))) {
-    # Windows that fit the fixture, so the configuration itself is what gets rejected.
-    $null = & $Cli walk --bars $bars --agent dqn --seeds 1 --train 5000 --gap 300 --test 2000 --episode 1000 `
-        --epochs 1 --hidden 8,8 --out "$root/invalid" @args 2>&1
+    $null = & $Cli @(Merge-Options 'walk' $walkBase $case) 2>&1
     $checks++
-    if ($LASTEXITCODE -ne 2) { throw "Invalid config was not rejected: $args" }
+    if ($LASTEXITCODE -ne 2) { throw "Invalid config was not rejected: $($case -join ' ')" }
 }
 $qtable = @('walk', '--bars', $bars, '--agent', 'qtable', '--seeds', '1', '--train', '5000', '--gap', '300',
     '--test', '2000', '--episode', '1000', '--epochs', '1')
@@ -141,8 +164,6 @@ if (@(Get-ChildItem "$root/invalid" -Directory -ErrorAction SilentlyContinue).Co
 }
 # Each refusal names the flag. These once trained anyway: --q-lr 0.5x as 0.5, --seeds 4294967297 as one
 # seed, a bare --lr as 1, --cost-bps -5 as a rebate, and every DQN fault shared one vague message.
-$dqn = @('walk', '--bars', $bars, '--agent', 'dqn', '--seeds', '1', '--train', '5000', '--gap', '300', '--test', '2000',
-    '--episode', '1000', '--epochs', '1', '--hidden', '8,8', '--out', "$root/invalid")
 foreach ($case in @(@('--batch', '0', '--batch must be at least 1'), @('--target-sync', '0', '--target-sync must be at least 1'),
     @('--lr', '0', '--lr must be positive'), @('--lr-decay', '0', '--lr-decay must be positive'),
     @('--gamma', '2', '--gamma must be in \[0, 1\]'), @('--switch-margin', '-1', '--switch-margin must be at least 0'),
@@ -150,25 +171,34 @@ foreach ($case in @(@('--batch', '0', '--batch must be at least 1'), @('--target
     @('--q-lr', '0.5x', "bad finite number --q-lr '0\.5x'"), @('--gamma', '0.9.9', "bad finite number --gamma '0\.9\.9'"),
     @('--cost-bps', '-5', '--cost-bps must be at least 0'), @('--slippage-bps', '-1', '--slippage-bps must be at least 0'),
     @('--cost-activity', '-1', '--cost-activity must be at least 0'), @('--hold-penalty', '-1', '--hold-penalty must be at least 0'),
-    @('--seed', '-1', '--seed must be at least 0'), @('--lr', $null, '--lr needs a value'))) {
-    $flag = @($case[0]) + @($case[1] | Where-Object { $null -ne $_ })
-    $output = & $Cli @dqn @flag 2>&1 | Out-String
+    @('--seed', '-1', '--seed must be at least 0'), @('--lr', $null, '--lr needs a value'),
+    # A gap of 0 would score a window's last decision on the next window's first bar; a negative one overlaps them.
+    @('--gap', '0', '--gap must be at least 1 bar'), @('--gap', '-5', '--gap must be at least 1 bar'))) {
+    $output = & $Cli @(Merge-Options 'walk' $walkBase @($case[0], $case[1])) 2>&1 | Out-String
     $checks++
-    if ($LASTEXITCODE -ne 2 -or $output -notmatch $case[2]) { throw "walk $($flag -join ' ') was not refused by name:`n$output" }
+    if ($LASTEXITCODE -ne 2 -or $output -notmatch $case[2]) { throw "walk $($case[0]) $($case[1]) was not refused by name:`n$output" }
 }
 $checks++
 if (@(Get-ChildItem "$root/invalid" -Directory -ErrorAction SilentlyContinue).Count) {
     throw 'A configuration refused by name left a run directory behind'
 }
+# A repeated option is refused by name, never run on whichever of its values came last.
+$output = & $Cli walk --bars $bars --gap 300 --gap 500 --out "$root/invalid" 2>&1 | Out-String
+$checks++
+if ($LASTEXITCODE -ne 2 -or $output -notmatch 'duplicate option --gap') { throw "a repeated --gap was not refused:`n$output" }
+$output = & $Cli bars --in $root --in $root --out "$root/duplicate.bin" 2>&1 | Out-String
+$checks++
+if ($LASTEXITCODE -ne 2 -or $output -notmatch 'duplicate option --in' -or (Test-Path "$root/duplicate.bin")) { throw "a repeated --in was not refused:`n$output" }
 [IO.File]::WriteAllText("$root/occupied", 'a file, not a runs directory')
-$output = & $Cli @dqn --out "$root/occupied" 2>&1 | Out-String
+$output = & $Cli @(Merge-Options 'walk' $walkBase @('--out', "$root/occupied")) 2>&1 | Out-String
 $checks++
 if ($LASTEXITCODE -ne 2 -or $output -notmatch 'cannot create .*occupied') { throw "walk --out <file> was not refused plainly:`n$output" }
+$patternsBase = [ordered]@{ '--bars' = $bars; '--shuffles' = '20' }
 foreach ($case in @(@('--width', '0.5x', "bad finite number --width '0\.5x'"), @('--shuffles', '4294967297', 'out of range'),
     @('--block', '-5', 'must be at least 0'), @('--cost-bps', '-5', 'must be at least 0'),
     # Against one shuffled draw, noise survives half the time; 20 is the fewest that can place a 95% threshold.
     @('--shuffles', '19', '--shuffles must be at least 20'))) {
-    $output = & $Cli patterns --bars $bars --shuffles 20 $case[0] $case[1] 2>&1 | Out-String
+    $output = & $Cli @(Merge-Options 'patterns' $patternsBase @($case[0], $case[1])) 2>&1 | Out-String
     $checks++
     if ($LASTEXITCODE -ne 2 -or $output -notmatch $case[2]) { throw "patterns $($case[0]) $($case[1]) was not refused:`n$output" }
 }
@@ -195,6 +225,19 @@ Copy-Item $manifest "$root/broken/no-metrics"
 $output = & $Cli report --run no-metrics --root "$root/broken" 2>&1 | Out-String
 $checks++
 if ($LASTEXITCODE -ne 2 -or $output -notmatch 'no metrics\.csv') { throw "report of a run without metrics.csv did not fail:`n$output" }
+# A run whose manifest was never published is not complete, however many results it holds: a walk writes its manifest
+# last, so a walk that failed leaves exactly this. list omits it, and report and verify refuse it.
+$null = New-Item -ItemType Directory -Force "$root/unpublished/no-manifest"
+[IO.File]::WriteAllText("$root/unpublished/no-manifest/metrics.csv", "variant,seed`nlong,1`n")
+$listed = & $Cli list --root "$root/unpublished" 2>&1 | Out-String
+$checks++
+if ($LASTEXITCODE -ne 0 -or $listed -match 'no-manifest' -or $listed -notmatch 'no runs under') { throw "list showed a run without its manifest:`n$listed" }
+$output = & $Cli report --run no-manifest --root "$root/unpublished" 2>&1 | Out-String
+$checks++
+if ($LASTEXITCODE -ne 2 -or $output -notmatch 'cannot open') { throw "report took a run without its manifest as complete:`n$output" }
+$output = & $Cli verify --run no-manifest --root "$root/unpublished" 2>&1 | Out-String
+$checks++
+if ($LASTEXITCODE -ne 2 -or $output -notmatch 'cannot open') { throw "verify took a run without its manifest as complete:`n$output" }
 foreach ($case in @(@{ arguments = @(); code = 2 }, @{ arguments = @('help'); code = 0 },
     @{ arguments = @('--help'); code = 0 }, @{ arguments = @('bogus'); code = 2 },
     @{ arguments = @('report'); code = 2 }, @{ arguments = @('verify', '--root', "$root/legacy"); code = 2 },

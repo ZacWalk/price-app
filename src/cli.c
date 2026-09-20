@@ -83,13 +83,17 @@ static void pa_cli_parse(pa_cli* c, int32_t argc, const char* const* argv)
 			value = argv[i + 1];
 			i += 1;
 		}
-		int32_t at = pa_cli_find(c, key);
-		if (at < 0)
+		if (pa_cli_find(c, key) >= 0)
 		{
-			at = c->count;
-			c->count += 1;
-			c->keys[at] = key;
+			/* Refused, rather than letting whichever of the two values came last decide what the command runs. */
+			char text[600];
+			snprintf(text, sizeof text, "duplicate option --%s; give each option once", key);
+			pa_cli_raise(c, text);
+			continue;
 		}
+		const int32_t at = c->count;
+		c->count += 1;
+		c->keys[at] = key;
 		c->values[at] = value;
 	}
 }
@@ -332,7 +336,8 @@ static const char pa_usage_text[] =
 	"      The ONLY network command. Mandatory SHA256; failed downloads never replace data.\n\n"
 	"  cli bars   --in <dir|file> --out <file> [--interval 1s] [--symbol ETHUSDT]\n"
 	"      Aggregate Binance trade or kline CSVs into a causal bar file. Klines\n"
-	"      default to their own interval and accept only whole multiples of it.\n\n"
+	"      default to their own interval and accept only whole multiples of it.\n"
+	"      Timestamps are epoch milliseconds or microseconds, one unit per file.\n\n"
 	"  cli bars --format ohlcv --in <csv> --out <file> --symbol <name>\n"
 	"           --interval <duration> --calendar <utc|supplied-name> --currency <unit>\n"
 	"           [--source-name local-csv] [--price-basis raw|adjusted]\n"
@@ -1593,6 +1598,16 @@ static int32_t pa_check_contracts(pa_cli* c, const pa_manifest* summary, const p
 	if (pa_differs(summary, "evaluation_contract", "fold-trades-matched-random-v2"))
 	{
 		pa_err("evaluation contract mismatch; use the recorded compatible revision; no implicit migration\n");
+		return 2;
+	}
+	/* Only a learner trains on its reward. One recorded before every bar format's reward charged the episode-end
+	   liquidation trained on a different reward, so its policy and numbers cannot be reproduced. */
+	const char* agent = pa_manifest_get(summary, "agent");
+	const bool learner = strcmp(agent, "dqn") == 0 || strcmp(agent, "qtable") == 0;
+	if (learner && pa_differs(summary, "reward_costs", "entry-switch-and-terminal"))
+	{
+		pa_err("reward contract mismatch: this learner was recorded before its training reward charged the episode-end "
+		       "liquidation; use the recorded compatible revision; no implicit migration\n");
 		return 2;
 	}
 	if (!series->generic && pa_manifest_get(summary, "feature_profile")[0] == '\0')

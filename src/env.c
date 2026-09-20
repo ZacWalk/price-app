@@ -160,6 +160,13 @@ void pa_env_reset(pa_env* e, int32_t start, int32_t end)
 	pa_env_observe(e);
 }
 
+/* The cost of moving units of position at bar, at the bar's activity scale. Every charge is priced here, the switch and
+   the liquidation an episode ends with alike, so the reward and the cost log take the same number. */
+static double pa_env_charge(const pa_env* e, int32_t bar, double units)
+{
+	return e->cost_per_unit * e->cost_scale[bar] * units;
+}
+
 double pa_env_step(pa_env* e, int32_t action, bool* done)
 {
 	const int32_t target = pa_action_to_position(action);
@@ -169,8 +176,8 @@ double pa_env_step(pa_env* e, int32_t action, bool* done)
 	const pa_bar* bars = e->series->bars;
 	const int32_t t = e->t;
 
-	e->last_cost = e->cost_per_unit * e->cost_scale[e->t] * change;
-	e->last_units = e->cost_scale[e->t] * change;
+	e->last_cost = pa_env_charge(e, t, change);
+	e->last_units = e->cost_scale[t] * change;
 
 	if (target != previous)
 	{
@@ -196,11 +203,13 @@ double pa_env_step(pa_env* e, int32_t action, bool* done)
 	*done = e->t >= e->end;
 	if (*done)
 	{
-		/* Episodes finish flat, so no unrealised position can be banked. */
+		/* Episodes finish flat, so no unrealised position can be banked. The liquidation is charged in the reward as well as
+		   the log, for every bar format: the reward a learner trains on is what the cost log records. */
+		const int32_t last = e->t - 1;
 		const double held = fabs((double)e->position);
-		const double exit_cost = e->cost_per_unit * e->cost_scale[e->t - 1] * held;
+		const double exit_cost = pa_env_charge(e, last, held);
 		e->last_cost += exit_cost;
-		e->last_units += e->cost_scale[e->t - 1] * held;
+		e->last_units += e->cost_scale[last] * held;
 		if (next_open)
 		{
 			/* The scheduled flatten also fills at an open, not at the close that precedes it. */
@@ -208,10 +217,7 @@ double pa_env_step(pa_env* e, int32_t action, bool* done)
 			e->last_gross += exit_gap;
 			reward += exit_gap;
 		}
-		if (e->series->generic)
-		{
-			reward -= exit_cost;
-		}
+		reward -= exit_cost;
 		e->position = 0;
 	}
 	pa_env_observe(e);

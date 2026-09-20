@@ -6,7 +6,8 @@ their outputs, and downloading Binance archives. [design.md](design.md) holds th
 
 The examples run `.\exe\cli.exe` and `.\exe\app.exe` from the repository root, as the
 [README](../README.md#building-and-testing) builds them; `.\dd.ps1 train` and `.\dd.ps1 view` (`./dd` on Linux) build
-Release and run the same programs with the arguments that follow.
+Release and run the same programs with the arguments that follow. Options are `--name value` pairs, each given once: an
+unknown, repeated or stray argument is refused by name, so no command runs on a value it was not given.
 
 ## Train a model, then simulate it
 
@@ -113,6 +114,11 @@ learners. `equity.csv` records the out-of-sample ensemble position as `-1`, `0` 
 input bar; the decision is not available until that bar closes. If the shuffled control's ensemble Sharpe exceeds the
 real one's and 0.5, `walk` prints `FAILED CONTROL` and exits 1.
 
+`manifest.txt` is written last, once every other file is written and checked. A walk that fails leaves its directory
+without one: `list` omits it, and `report` and `verify` refuse it. Remove such a directory by hand. `--gap` must be at
+least 1 bar, because the last decision of a window earns its return to the next bar; with no gap that return would be
+scored on the next window's first bar ([design.md](design.md#the-evaluation-contract)).
+
 ```powershell
 .\exe\cli.exe list
 .\exe\cli.exe report --run <id>
@@ -144,6 +150,11 @@ aggregated to whole multiples of it. Daily and monthly archives land in the same
 any date. Overlapping or repeated klines and out-of-order trades are refused, never merged. Every kline in a file must
 span what its first one does and fall inside one output bar. Malformed numeric fields and invalid prices, volumes or
 counts fail the import; they are not skipped or replaced with gap-filled bars.
+
+Timestamps are epoch milliseconds (13 digits), or microseconds (16 digits) for spot archives from 2025. Each file has one
+unit; a file that mixes them, or states its times in neither form, is refused by name, so a time is never read a
+thousandfold off. A hole of 400000 bars or more is refused with the bars it spans and where it starts, rather than
+filled: import the missing archives, or use a longer `--interval`.
 
 Downloads support `trades`, `aggTrades`, `klines`, `fundingRate` and `metrics`. `aggTrades`, `fundingRate` and
 `metrics` remain raw downloads, not invented feature data. `--market um|cm|spot` selects acquisition routes; that does

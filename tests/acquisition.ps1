@@ -171,6 +171,9 @@ $truncated = Fixture 'truncated' $stem $trades
 [IO.File]::WriteAllBytes("$truncated/$stem.zip", [byte[]]@(0x50,0x4b,3,4))
 [IO.File]::WriteAllText("$truncated/$stem.zip.CHECKSUM", ((Get-FileHash "$truncated/$stem.zip").Hash + "  $stem.zip`n"))
 $null = Invoke-Cli ($base + @('--fixtures', $truncated, '--force')) 2
+# Each case replaces the base's own value for its option, so it is refused for that value and never for a repeated option.
+$options = [ordered]@{ '--symbol' = 'ETHUSDT'; '--from' = '2024-07-22'; '--to' = '2024-07-22'; '--out' = $out
+    '--fixtures' = $fixture; '--force' = $null }
 foreach ($extra in @(
     @('--max-archive-bytes', '10'), @('--max-csv-bytes', '10'),
     @('--max-csv-bytes', '-1'), @('--max-archive-bytes', 'nonsense'),
@@ -180,7 +183,12 @@ foreach ($extra in @(
     # A switch takes no value; `--force false` once forced the replacement.
     @('--force', 'false'), @('--skip-missing', 'no')
 )) {
-    $null = Invoke-Cli ($base + @('--fixtures', $fixture, '--force') + $extra) 2
+    $case = [ordered]@{}
+    foreach ($key in $options.Keys) { if ($key -ne $extra[0]) { $case[$key] = $options[$key] } }
+    $argv = @('download')
+    foreach ($key in $case.Keys) { $argv += $key; if ($null -ne $case[$key]) { $argv += $case[$key] } }
+    $result = Invoke-Cli ($argv + $extra) 2
+    Check ($result -notmatch 'duplicate option') "$($extra -join ' ') was refused as a repeated option"
 }
 $null = Invoke-Cli ($base + @('--fixtures', "$root/absent", '--force')) 2
 $null = Invoke-Cli @('download', '--fixtures', "$root/absent", '--from', '2024-07-22', '--to', '2024-07-22',
@@ -292,6 +300,49 @@ $null = New-Item -ItemType Directory $aggregate
     "agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker`n3105523214,2684.68,0.032,8806707936,8806707936,1721606400000,false`n")
 $result = Invoke-Cli @('bars', '--in', $aggregate, '--out', "$root/agg-trades.bin", '--interval', '1m') 2
 Check ($result -match 'unrecognised csv layout' -and -not (Test-Path "$root/agg-trades.bin")) "aggregate trades must not import as trades:`n$result"
+# Spot archives from 2025 state microseconds. Read as milliseconds, every bar would be dated in the year 58000; the same
+# instants in either unit make the same bars, and a daily archive in microseconds joins a monthly one in milliseconds.
+function Get-BarsHash([string]$Text) {
+    if ($Text -match '(?m)^hash ([0-9a-f]+)') { return $Matches[1] }
+    return ''
+}
+$microDay = "1735689600000000,100,101,99,100,5,1735689659999999,500,2,2,200,0`n1735689660000000,100,102,99,101,6,1735689719999999,600,3,3,300,0`n"
+$millisDay = "1735689600000,100,101,99,100,5,1735689659999,500,2,2,200,0`n1735689660000,100,102,99,101,6,1735689719999,600,3,3,300,0`n"
+$monthRows = "1735603200000,100,101,99,100,5,1735603259999,500,2,2,200,0`n1735603260000,100,102,99,101,6,1735603319999,600,3,3,300,0`n"
+$micro = Join-Path $root 'kline-micro'
+$null = New-Item -ItemType Directory $micro
+[IO.File]::WriteAllText("$micro/ETHUSDT-1m-2025-01-01.csv", $microDay)
+$millis = Join-Path $root 'kline-millis'
+$null = New-Item -ItemType Directory $millis
+[IO.File]::WriteAllText("$millis/ETHUSDT-1m-2025-01-01.csv", $millisDay)
+$microResult = Invoke-Cli @('bars', '--in', $micro, '--out', "$root/micro.bin")
+Check ($microResult -match '(?m)^2 klines -> 2 bars x 60000ms \(0 empty\)') "microsecond klines must keep their 1m interval in milliseconds:`n$microResult"
+$millisResult = Invoke-Cli @('bars', '--in', $millis, '--out', "$root/millis.bin")
+Check ((Get-BarsHash $microResult) -ne '' -and (Get-BarsHash $microResult) -eq (Get-BarsHash $millisResult)) 'microsecond and millisecond klines made different bars'
+$joined = Join-Path $root 'kline-units-joined'
+$null = New-Item -ItemType Directory $joined
+[IO.File]::WriteAllText("$joined/ETHUSDT-1m-2024-12.csv", $monthRows)
+[IO.File]::WriteAllText("$joined/ETHUSDT-1m-2025-01-01.csv", $microDay)
+$joinedResult = Invoke-Cli @('bars', '--in', $joined, '--out', "$root/joined.bin")
+Check ($joinedResult -match '(?m)^4 klines -> 1442 bars x 60000ms \(1438 empty\)') "a microsecond daily archive must join a millisecond monthly one:`n$joinedResult"
+$joinedMillis = Join-Path $root 'kline-units-joined-millis'
+$null = New-Item -ItemType Directory $joinedMillis
+[IO.File]::WriteAllText("$joinedMillis/ETHUSDT-1m-2024-12.csv", $monthRows)
+[IO.File]::WriteAllText("$joinedMillis/ETHUSDT-1m-2025-01-01.csv", $millisDay)
+$joinedMillisResult = Invoke-Cli @('bars', '--in', $joinedMillis, '--out', "$root/joined-millis.bin")
+Check ((Get-BarsHash $joinedResult) -eq (Get-BarsHash $joinedMillisResult)) 'mixed-unit archives made different bars from their millisecond twins'
+$unitMix = Join-Path $root 'kline-unit-mix'
+$null = New-Item -ItemType Directory $unitMix
+[IO.File]::WriteAllText("$unitMix/ETHUSDT-1m-2025-01-01.csv", $microDay + $millisDay)
+$result = Invoke-Cli @('bars', '--in', $unitMix, '--out', "$root/unit-mix.bin") 2
+Check ($result -match 'neither 13-digit milliseconds nor 16-digit microseconds' -and -not (Test-Path "$root/unit-mix.bin")) "a file that mixes units must be refused by name:`n$result"
+# A hole of 400000 bars or more is refused, not joined as one step.
+$hole = Join-Path $root 'trade-hole'
+$null = New-Item -ItemType Directory $hole
+[IO.File]::WriteAllText("$hole/ETHUSDT-trades-2024-07-22.csv", "id,price,qty,quote_qty,time,is_buyer_maker`n1,100,2,200,1721606400000,false`n")
+[IO.File]::WriteAllText("$hole/ETHUSDT-trades-2024-10-01.csv", "id,price,qty,quote_qty,time,is_buyer_maker`n2,101,3,303,1745606460000,true`n")
+$result = Invoke-Cli @('bars', '--in', $hole, '--out', "$root/hole.bin", '--interval', '1m') 2
+Check ($result -match 'reaches the 400000-bar fill limit' -and -not (Test-Path "$root/hole.bin")) "a hole past the fill limit must be refused:`n$result"
 if ($IsWindows) {
     # Outside every ANSI code page, so only a UTF-8 argv/file API can open it.
     $unicode = Join-Path $root "漢字-données"
