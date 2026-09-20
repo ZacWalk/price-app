@@ -232,6 +232,12 @@ static int32_t pa_download_one(pa_download* dl, const char* stamp, dd_error* err
 		return pa_download_refuse(err, "output path too long");
 	}
 	char line[512];
+	/* A directory where the CSV belongs is not a download, present or forced. */
+	if (pa_is_directory(destination))
+	{
+		snprintf(line, sizeof line, "%.400s is a directory, not a downloaded CSV", destination);
+		return pa_download_refuse(err, line);
+	}
 	if (pa_path_exists(destination) && !config->force)
 	{
 		snprintf(line, sizeof line, "%s already present\n", names.csv_name);

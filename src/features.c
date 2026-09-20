@@ -248,9 +248,17 @@ static bool pa_is_standardised(int32_t column, bool price_only)
 	return column < 8 || (!price_only && (column == 9 || column == 10 || column == 15));
 }
 
+/* For a dimensionless denominator, such as a volatility of log returns, below which the ratio is noise. A quantity in
+   price or volume units takes pa_ratio instead: any fixed floor there would treat the same market differently at
+   different price scales. */
 static double pa_safe_divide(double a, double b)
 {
 	return b > 1e-12 ? a / b : 0.0;
+}
+
+static double pa_ratio(double a, double b)
+{
+	return b > 0.0 ? a / b : 0.0;
 }
 
 struct pa_feature_builder
@@ -339,7 +347,7 @@ int32_t pa_feature_builder_warmup(const pa_feature_builder* b)
 
 static double pa_log_return(bool price_only, double close, double past)
 {
-	return past > 0.0 ? (price_only ? log(close) - log(past) : log(close / past)) : 0.0;
+	return pa_log_change(past, close, price_only);
 }
 
 dd_status pa_feature_builder_push(pa_feature_builder* b, const pa_bar* bar, int64_t session, double* out, dd_error* err)
@@ -367,7 +375,7 @@ dd_status pa_feature_builder_push(pa_feature_builder* b, const pa_bar* bar, int6
 	const double short_vol = sqrt(short_var);
 	const double long_vol = sqrt(long_var);
 
-	const double range = pa_safe_divide(bar->high - bar->low, close);
+	const double range = pa_ratio(bar->high - bar->low, close);
 	const double atr = pa_safe_divide(pa_rolling_sum_push(&b->true_range, range), PA_EMA_MID) * close;
 
 	/* Returns are divided by their own horizon's volatility so a quiet hour and a violent one produce comparable
@@ -380,8 +388,8 @@ dd_status pa_feature_builder_push(pa_feature_builder* b, const pa_bar* bar, int6
 		out[i] = pa_safe_divide(raw, short_vol * sqrt((double)lag));
 	}
 
-	out[5] = pa_safe_divide(fast - mid, atr);
-	out[6] = pa_safe_divide(mid - slow, atr);
+	out[5] = pa_ratio(fast - mid, atr);
+	out[6] = pa_ratio(mid - slow, atr);
 	out[7] = short_vol > 0.0 && long_vol > 0.0 ? log(short_vol / long_vol) : 0.0;
 
 	const double low = pa_rolling_extremes_min(&b->range);
@@ -407,7 +415,7 @@ dd_status pa_feature_builder_push(pa_feature_builder* b, const pa_bar* bar, int6
 		const double buys = pa_rolling_sum_push(&b->buy_volume, bar->buy_volume);
 		const double trades = pa_rolling_sum_push(&b->trade_count, (double)bar->trades);
 		const double rate = pa_ema_push(&b->trade_rate, (double)bar->trades);
-		out[9] = pa_safe_divide(2.0 * buys - volume, volume);
+		out[9] = pa_ratio(2.0 * buys - volume, volume);
 		out[10] = log((trades + 1.0) / (rate * PA_FLOW_WINDOW + 1.0));
 		const double day_fraction = (double)(bar->time % PA_DAY_MS) / (double)PA_DAY_MS;
 		out[11] = sin(day_fraction * PA_TAU);

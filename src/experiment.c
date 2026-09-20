@@ -319,26 +319,15 @@ static void pa_rotate_positions(const pa_trade_log* book, size_t offset, pa_trad
 	{
 		return;
 	}
-	if (book->elapsed_ms[0] > 0)
+	/* Counter-rotate the book's own returns over every record, keeping each record's position, transition, cost and
+	   elapsed time intact. The returns are the ones the book was scored on, so a record at a fold boundary is never
+	   given the jump to the next fold's first price, and the last record keeps its return, cost and exposure. */
+	for (size_t i = 0; i < n; i += 1)
 	{
-		/* Counter-rotate returns, keeping position transitions and costs intact. */
-		for (size_t i = 0; i < n; i += 1)
-		{
-			const size_t j = (i + n - offset % n) % n;
-			pa_trade_log_add(out, book->time[i], book->price[i], book->position[i],
-			                 (double)book->position[i] * book->market_return[j], book->cost[i], book->elapsed_ms[i],
-			                 book->market_return[j], book->units[i], book->previous_position[i], book->terminal[i]);
-		}
-		return;
-	}
-	for (size_t i = 0; i + 1 < n; i += 1)
-	{
-		const size_t j = (i + offset) % (n - 1);
-		const double a = book->price[i];
-		const double b = book->price[i + 1];
-		const double r = a > 0.0 && b > 0.0 ? log(b / a) : 0.0;
-		pa_trade_log_add(out, book->time[i], a, book->position[j], (double)book->position[j] * r, book->cost[j], 0, r,
-		                 book->units[j], book->previous_position[j], book->terminal[j]);
+		const size_t j = (i + n - offset % n) % n;
+		pa_trade_log_add(out, book->time[i], book->price[i], book->position[i],
+		                 (double)book->position[i] * book->market_return[j], book->cost[i], book->elapsed_ms[i],
+		                 book->market_return[j], book->units[i], book->previous_position[i], book->terminal[i]);
 	}
 }
 
@@ -1141,9 +1130,7 @@ static int32_t pa_load(pa_experiment* x, dd_error* err)
 	}
 	for (size_t i = 0; i + 1 < series->count; i += 1)
 	{
-		const double a = series->bars[i].close;
-		const double b = series->bars[i + 1].close;
-		x->raw_returns[i] = series->generic ? log(b) - log(a) : log(b / a);
+		x->raw_returns[i] = pa_log_change(series->bars[i].close, series->bars[i + 1].close, series->generic);
 	}
 	for (int32_t c = 0; c < config->cost_curve_count && c < PA_COST_CURVE_MAX; c += 1)
 	{

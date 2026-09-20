@@ -200,6 +200,10 @@ dd_status pa_network_forward_batch(pa_network* n, const double* input, int32_t s
 	}
 	for (size_t i = 0; i < out_count; i += 1)
 	{
+		if (!isfinite(n->outputs[i]))
+		{
+			return pa_fail(err, DD_MALFORMED, "the network produced an output that is not finite");
+		}
 		n->result[i] = (double)n->outputs[i];
 	}
 	n->samples = samples;
@@ -420,6 +424,45 @@ dd_status pa_network_load(pa_network* n, const char* path, dd_error* err)
 	return st;
 }
 
+static uint32_t pa_u32le(const uint8_t* p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* What the library's loader leaves to its caller: a structurally valid checkpoint is only this network when its
+   activations and optimizer are the ones pa_network_build makes, and every binary32 after the widths (the parameters
+   and the optimizer's moments) is finite. Read at the offsets libnncpu's design.md documents for checkpoint version 1,
+   which mlp_model_load has already checked, so the header and the widths are all there. */
+static dd_status pa_network_check(dd_view_u8 bytes, dd_error* err)
+{
+	enum
+	{
+		header = 64,
+		crc = 4
+	};
+	const uint32_t layers = pa_u32le(bytes.p + 8);
+	if (pa_u32le(bytes.p + 12) != (uint32_t)MLP_RELU || pa_u32le(bytes.p + 16) != (uint32_t)MLP_LINEAR)
+	{
+		return pa_fail(err, DD_MALFORMED, "the checkpoint's activations are not ReLU hidden units and linear outputs");
+	}
+	if (pa_u32le(bytes.p + 20) != (uint32_t)MLP_ADAM)
+	{
+		return pa_fail(err, DD_MALFORMED, "the checkpoint's optimizer is not Adam");
+	}
+	const size_t first = header + (size_t)layers * 4;
+	for (size_t at = first; at + 4 <= bytes.len - crc; at += 4)
+	{
+		const uint32_t word = pa_u32le(bytes.p + at);
+		float value = 0.0f;
+		memcpy(&value, &word, sizeof value);
+		if (!isfinite(value))
+		{
+			return pa_fail(err, DD_MALFORMED, "a parameter or optimizer state in the checkpoint is not finite");
+		}
+	}
+	return DD_OK;
+}
+
 dd_status pa_network_decode(pa_network* n, dd_view_u8 bytes, dd_error* err)
 {
 	if (bytes.len >= 4 && memcmp(bytes.p, "SPQN", 4) == 0)
@@ -432,12 +475,18 @@ dd_status pa_network_decode(pa_network* n, dd_view_u8 bytes, dd_error* err)
 		return pa_fail(err, DD_MALFORMED, "not an mlp checkpoint, the file is empty");
 	}
 	mlp_model* model = NULL;
-	const dd_status st = mlp_model_load(bytes, 1, n->alloc, &model, err);
+	dd_status st = mlp_model_load(bytes, 1, n->alloc, &model, err);
 	if (st == DD_OK)
 	{
-		mlp_model_destroy(n->model, n->alloc);
-		n->model = model;
-		n->samples = 0;
+		st = pa_network_check(bytes, err);
 	}
-	return st;
+	if (st != DD_OK)
+	{
+		mlp_model_destroy(model, n->alloc);
+		return st;
+	}
+	mlp_model_destroy(n->model, n->alloc);
+	n->model = model;
+	n->samples = 0;
+	return DD_OK;
 }

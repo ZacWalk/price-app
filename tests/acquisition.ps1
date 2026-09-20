@@ -77,6 +77,14 @@ Check ([IO.File]::ReadAllText((Join-Path $out "$stem.csv")) -ceq $trades) 'CSV l
 $hash = (Get-FileHash (Join-Path $out "$stem.csv")).Hash
 $null = Invoke-Cli ($base + @('--fixtures', "$root/missing"))
 Check ((Get-FileHash (Join-Path $out "$stem.csv")).Hash -eq $hash) 'existing data skips acquisition'
+$directoryOut = Join-Path $root 'directory-destination'
+$null = New-Item -ItemType Directory -Force (Join-Path $directoryOut "$stem.csv")
+foreach ($force in @(@(), @('--force'))) {
+    $result = Invoke-Cli (@('download', '--symbol', 'ETHUSDT', '--from', '2024-07-22', '--to', '2024-07-22',
+        '--out', $directoryOut, '--fixtures', $fixture) + $force) 2
+    Check ($result -match 'is a directory' -and $result -notmatch 'already present' -and
+        (Test-Path -PathType Container (Join-Path $directoryOut "$stem.csv"))) "a directory destination counted as downloaded:`n$result"
+}
 $null = Invoke-Cli @('bars', '--in', $out, '--out', "$root/trades.bin", '--interval', '1m')
 Check ((Get-Item "$root/trades.bin").Length -eq (35 + 72)) 'trade fixture aggregates one unchanged 72-byte bar'
 $barsHash = (Get-FileHash "$root/trades.bin").Hash

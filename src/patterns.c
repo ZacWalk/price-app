@@ -573,8 +573,8 @@ static int32_t pa_study_run(pa_study* x, const pa_patterns_config* config, const
 			continue;
 		}
 
-		const double forward = series->generic ? log(next) - log(b->close) : log(next / b->close);
-		const double behind = series->generic ? log(b->close) - log(previous) : log(b->close / previous);
+		const double forward = pa_log_change(b->close, next, series->generic);
+		const double behind = pa_log_change(previous, b->close, series->generic);
 
 		x->returns[n] = forward;
 		x->momentum[n] = behind > 0.0 ? forward : (behind < 0.0 ? -forward : 0.0);

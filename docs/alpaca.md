@@ -101,7 +101,8 @@ otherwise the latest trade. It is green above the previous daily close, red belo
 there is no previous close; a dash means no price, which includes every asset that is neither a US equity nor a
 supported crypto pair. A crypto asset whose symbol has no slash gains one before its quote currency when that is USDC,
 USDT, USD, BTC or ETH, and is unsupported otherwise. Prices load with the account and change only when it is read
-again. When some fail the status says so, and the positions and watchlists stay.
+again. When some fail the status says so, and the positions and watchlists stay; an unsupported asset's dash is not a
+failure.
 
 ## Market
 

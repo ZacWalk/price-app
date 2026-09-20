@@ -137,27 +137,41 @@ dd_status pa_read_manifest(const char* path, pa_manifest* m, dd_error* err)
 			continue;
 		}
 		const size_t at = (size_t)(eq - line);
-		const dd_string key = {(const uint8_t*)line, at};
-		const dd_string value = {(const uint8_t*)eq + 1, len - at - 1};
-		/* Every entry is kept, as the file has it; a later duplicate is found after the first. */
+		const dd_string key = pa_trim((dd_string){(const uint8_t*)line, at});
+		const dd_string value = pa_trim((dd_string){(const uint8_t*)eq + 1, len - at - 1});
+		/* The writer keeps one entry per key, so a repeated key is a damaged or edited manifest, and reading either
+		   value would replay against an ambiguous record (a second data_hash, say). */
+		bool repeated = false;
+		for (size_t i = 0; i < m->count && !repeated; i += 1)
+		{
+			repeated = m->p[i].key_len == key.len && memcmp(m->p[i].key, key.p, key.len) == 0;
+		}
+		if (repeated)
+		{
+			char text[sizeof err->text];
+			snprintf(text, sizeof text, "%s repeats the key %.*s", path, (int)(key.len < 64 ? key.len : 64),
+			         (const char*)key.p);
+			st = pa_fail(err, DD_MALFORMED, text);
+			break;
+		}
 		void* p = m->p;
-		char* k = pa_manifest_copy(m, pa_trim(key));
-		char* v = pa_manifest_copy(m, pa_trim(value));
+		char* k = pa_manifest_copy(m, key);
+		char* v = pa_manifest_copy(m, value);
 		if (k == NULL || v == NULL || !pa_reserve(m->alloc, &p, &m->cap, m->count + 1, sizeof(pa_manifest_entry)))
 		{
 			if (k != NULL)
 			{
-				dd_free(m->alloc, k, pa_trim(key).len + 1);
+				dd_free(m->alloc, k, key.len + 1);
 			}
 			if (v != NULL)
 			{
-				dd_free(m->alloc, v, pa_trim(value).len + 1);
+				dd_free(m->alloc, v, value.len + 1);
 			}
 			st = pa_fail(err, DD_NO_MEMORY, "out of memory reading a manifest");
 			break;
 		}
 		m->p = (pa_manifest_entry*)p;
-		const pa_manifest_entry e = {k, pa_trim(key).len, v, pa_trim(value).len};
+		const pa_manifest_entry e = {k, key.len, v, value.len};
 		m->p[m->count] = e;
 		m->count += 1;
 	}

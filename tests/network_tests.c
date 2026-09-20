@@ -9,6 +9,8 @@
 #include "libdesktop/sys/file.h"
 
 #include <float.h>
+#include <math.h>
+#include <zlib.h>
 
 static const int32_t layers[3] = {2, 8, 3};
 static const double sample[2] = {0.25, -2};
@@ -130,20 +132,25 @@ static bool any_temporary(const dd_allocator* alloc, const char* folder)
 	return found;
 }
 
-/* The C API's own model, configured as the network configures it. */
-static bool reference_model(dd_test* t, mlp_model** out)
+/* The C API's own model, configured as the network configures it but for its hidden activation. */
+static bool reference_model_with(dd_test* t, mlp_activation hidden, mlp_model** out)
 {
 	mlp_config config = mlp_default_config();
 	dd_error err = {DD_OK, {0}};
 	config.layers = (dd_view_i32){layers, 3};
 	config.max_batch = 2;
-	config.hidden_activation = MLP_RELU;
+	config.hidden_activation = hidden;
 	config.output_activation = MLP_LINEAR;
 	config.optimizer = MLP_ADAM;
 	config.learning_rate = 1e-3f;
 	config.gradient_clip = 10.0f;
 	config.seed = pa_network_seed(7);
 	return DD_EXPECT_OK(t, mlp_model_create(&config, t->alloc, out, &err));
+}
+
+static bool reference_model(dd_test* t, mlp_model** out)
+{
+	return reference_model_with(t, MLP_RELU, out);
 }
 
 /* Five steps of the network beside the reference; true when every output and rate matched exactly. */
@@ -347,9 +354,73 @@ static void network_checkpoints(dd_test* t)
 	pa_test_folder_remove(t, folder);
 }
 
+/* Saves the C API's model with this hidden activation into out; true when it fits. */
+static bool reference_checkpoint(dd_test* t, mlp_activation hidden, uint8_t* out, size_t cap, size_t* size)
+{
+	mlp_model* reference = NULL;
+	dd_error err = {DD_OK, {0}};
+	bool saved = false;
+	if (reference_model_with(t, hidden, &reference) && DD_EXPECT(t, mlp_save_size(reference) <= cap))
+	{
+		saved = DD_EXPECT_OK(t, mlp_save(reference, (dd_slice_u8){out, cap}, size, &err));
+	}
+	if (reference != NULL)
+	{
+		mlp_model_destroy(reference, t->alloc);
+	}
+	return saved;
+}
+
+/* A well-formed checkpoint of another network is refused: tanh hidden units would decode to the same shape but not
+   the same function, and a parameter that is not finite (its CRC made to match) would poison every decision. */
+static void network_foreign_checkpoints(dd_test* t)
+{
+	uint8_t bytes[1024];
+	size_t size = 0;
+	pa_network model;
+	double before[3];
+	double after[3];
+	dd_error err = {DD_OK, {0}};
+	pa_network_init(&model, t->alloc);
+	if (DD_EXPECT_OK(t, pa_network_build(&model, layers, 3, 7, &err)) && forward(t, &model, before))
+	{
+		if (reference_checkpoint(t, MLP_RELU, bytes, sizeof bytes, &size))
+		{
+			pa_network relu;
+			pa_network_init(&relu, t->alloc);
+			DD_EXPECT_OK(t, pa_network_decode(&relu, (dd_view_u8){bytes, size}, &err));
+			pa_network_free(&relu);
+
+			const float nan = NAN;
+			const size_t first = 64 + 3 * 4;
+			memcpy(bytes + first, &nan, sizeof nan);
+			const uint32_t crc = (uint32_t)crc32_z(0, bytes, size - 4);
+			for (size_t i = 0; i < 4; ++i)
+			{
+				bytes[size - 4 + i] = (uint8_t)(crc >> (8 * i));
+			}
+			DD_EXPECT_STATUS(t, DD_MALFORMED, pa_network_decode(&model, (dd_view_u8){bytes, size}, &err));
+		}
+		if (reference_checkpoint(t, MLP_TANH, bytes, sizeof bytes, &size))
+		{
+			DD_EXPECT_STATUS(t, DD_MALFORMED, pa_network_decode(&model, (dd_view_u8){bytes, size}, &err));
+		}
+		/* Both refusals leave the network as it was. */
+		if (forward(t, &model, after))
+		{
+			DD_EXPECT(t, same(after, before));
+		}
+	}
+	pa_network_free(&model);
+}
+
 static const dd_test_case network_cases[] = {
-	{"seeds", network_seeds},       {"checked_float", network_checked_float}, {"refusals", network_refusals},
-	{"training", network_training}, {"checkpoints", network_checkpoints},
+	{"seeds", network_seeds},
+	{"checked_float", network_checked_float},
+	{"refusals", network_refusals},
+	{"training", network_training},
+	{"checkpoints", network_checkpoints},
+	{"foreign_checkpoints", network_foreign_checkpoints},
 };
 
 extern const dd_test_suite pa_network_suite;

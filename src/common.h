@@ -6,6 +6,7 @@
 
 #include "dd.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -77,6 +78,27 @@ static inline double pa_min(double a, double b)
 static inline double pa_max(double a, double b)
 {
 	return a < b ? b : a;
+}
+
+/* The log change from price a to price b, or 0 unless both are positive and finite. With difference unset it is
+   log(b / a), the Binance profile's recorded arithmetic, wherever that ratio is a normal finite number; at the
+   extremes, where the ratio overflows or underflows though both prices are valid, and always with difference set, it
+   is log(b) - log(a), which stays finite. */
+static inline double pa_log_change(double a, double b, bool difference)
+{
+	if (!(a > 0.0 && b > 0.0 && a <= DBL_MAX && b <= DBL_MAX))
+	{
+		return 0.0;
+	}
+	if (!difference)
+	{
+		const double ratio = b / a;
+		if (ratio >= DBL_MIN && ratio <= DBL_MAX)
+		{
+			return log(ratio);
+		}
+	}
+	return log(b) - log(a);
 }
 
 /* The remainder of a by m > 0, in [0, m) whatever a's sign. */
