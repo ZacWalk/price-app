@@ -59,7 +59,8 @@ enum
 	ID_STATUS,
 	ID_READOUT,
 	TIMER_SMOKE,
-	ID_APP_ICON
+	ID_APP_ICON,
+	ID_PORTFOLIO
 };
 
 typedef struct asset_line
@@ -164,7 +165,7 @@ static void alpaca_busy(void* ctx, ui_agent_list* out)
 static const ui_agent_app alpaca_agent = {.ctx = &app, .busy = alpaca_busy};
 static const ui_app_def tables = {.name = DD_STR("Alpha Experiments - Alpaca")};
 static const ui_slot slots[] = {
-	{.slot = SLOT_SIDE, .dock = UI_LEFT, .split = {.initial = 458, .min = 385, .max = 620}},
+	{.slot = SLOT_SIDE, .dock = UI_LEFT, .split = {.initial = 458, .min = 385, .max = 620, .max_divisor = 2}},
 	{.slot = SLOT_WORK, .dock = UI_FILL},
 };
 
@@ -179,10 +180,10 @@ static const ui_def side_def[] = {
 	{.kind = UI_PICTURE, .id = ID_APP_ICON, VIEW_FIELD(side_view, app_icon), .width = 72, .height = 72,
 	 .flags = UI_DECORATIVE},
 	{.kind = UI_COLUMN, .children = 2, .grow = 1, .gap = 5},
-	{.kind = UI_LABEL, VIEW_FIELD(side_view, heading), .text = DD_STR("PORTFOLIO"), .style = UI_TEXT_STRONG},
-	{.kind = UI_ROW, .children = 2, .gap = 8},
+	{.kind = UI_LABEL, .id = ID_PORTFOLIO, VIEW_FIELD(side_view, heading), .text = DD_STR("PORTFOLIO"), .style = UI_TEXT_STRONG},
+	{.kind = UI_ROW, .children = 2, .gap = 8, .flags = UI_WRAP, .align = UI_JUSTIFY_BETWEEN},
 	{.kind = UI_TABS, .id = ID_ACCOUNT_MODE, .children = 2, VIEW_FIELD(side_view, account_mode),
-	 .grow = 1, .style = UI_TABS_SEGMENTED, .text = DD_STR("Alpaca account mode")},
+	 .width = 152, .style = UI_TABS_SEGMENTED, .text = DD_STR("Alpaca account mode")},
 	{.kind = UI_LABEL, .id = ID_ACCOUNT_PAPER, .text = DD_STR("Paper")},
 	{.kind = UI_LABEL, .id = ID_ACCOUNT_LIVE, .text = DD_STR("Live")},
 	{.kind = UI_BUTTON, .id = ID_REFRESH_ACCOUNT, VIEW_FIELD(side_view, refresh), .text = DD_STR("Refresh account")},
@@ -218,13 +219,13 @@ static const ui_def work_def[] = {
 	{.kind = UI_LABEL, .id = ID_FINRA, .text = DD_STR("FINRA")},
 	{.kind = UI_ROW, .children = 4, .gap = 8, .align = UI_ALIGN_CENTRE},
 	{.kind = UI_LABEL, .id = ID_INPUT_LABEL, VIEW_FIELD(work_view, input_label), TEXT_FIELD(work_view, label_text),
-	 .style = UI_TEXT_STRONG},
+	 .style = UI_TEXT_STRONG, .max_width = 110, .flags = UI_WRAP},
 	{.kind = UI_EDIT, .id = ID_INPUT, VIEW_FIELD(work_view, input), TEXT_FIELD(work_view, input_text),
 	 .extra = offsetof(work_view, undo), .extra_capacity = sizeof(((work_view*)0)->undo), .grow = 1},
 	{.kind = UI_BUTTON, .id = ID_LOAD, VIEW_FIELD(work_view, load), .text = DD_STR("Load"), .flags = UI_PRIMARY},
 	{.kind = UI_CHECK, .id = ID_OFFLINE, VIEW_FIELD(work_view, offline), .text = DD_STR("Offline")},
 	{.kind = UI_ROW, .id = ID_INTERVALS, .children = 4, VIEW_FIELD(work_view, chart_tools), .gap = 10,
-	 .align = UI_ALIGN_CENTRE},
+	 .align = UI_ALIGN_CENTRE, .flags = UI_WRAP},
 	{.kind = UI_TABS, .id = ID_FRAMES, .children = 3, VIEW_FIELD(work_view, intervals)},
 	{.kind = UI_LABEL, .id = ID_5MIN, .text = DD_STR("5m")},
 	{.kind = UI_LABEL, .id = ID_1HOUR, .text = DD_STR("1h")},
@@ -232,7 +233,7 @@ static const ui_def work_def[] = {
 	{.kind = UI_CHECK, .id = ID_LOG, VIEW_FIELD(work_view, log), .text = DD_STR("Log scale")},
 	{.kind = UI_CHECK, .id = ID_SMA, VIEW_FIELD(work_view, sma), .text = DD_STR("SMA 20")},
 	{.kind = UI_LABEL, .id = ID_FEED, VIEW_FIELD(work_view, feed), TEXT_FIELD(work_view, feed_text),
-	 .grow = 1, .style = UI_TEXT_SMALL},
+	 .style = UI_TEXT_SMALL},
 	{.kind = UI_LABEL, .id = ID_READOUT, VIEW_FIELD(work_view, readout), TEXT_FIELD(work_view, readout_text),
 	 .style = UI_TEXT_CODE, .flags = UI_SELECTABLE},
 	{.kind = UI_CHART, .id = ID_PRICE, VIEW_FIELD(work_view, price), .grow = 1,
@@ -815,7 +816,7 @@ static void start_job(alpaca_app* a, bool account)
 	if (status == DD_OK)
 	{
 		const uint64_t generation = a->work.view.generation;
-		status = sys_queue_post(&a->queue, run_job, a, dd_view_of(&generation, sizeof generation), NULL);
+		status = sys_queue_post(&a->queue, run_job, a, dd_view_of(&generation, sizeof generation));
 		if (status == DD_OK)
 		{
 			a->busy = true;
@@ -966,9 +967,15 @@ static void load_app_icon(alpaca_app* a)
 
 static uint32_t side_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply* reply)
 {
-	(void)view;
 	(void)reply;
 	alpaca_app* a = ctx;
+	if (e->type == UI_EV_RESIZED)
+	{
+		/* A wrapped Refresh takes the heading's line, never the account selector's. */
+		const ld_rectf account = a->side.account_mode.control.bounds;
+		ui_show(view, ID_PORTFOLIO, a->side.refresh.control.bounds.y < account.y + account.height);
+		return UI_DONE;
+	}
 	if (e->type == UI_EV_OPENED)
 	{
 		load_app_icon(a);
@@ -1104,6 +1111,17 @@ static uint32_t work_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 		const bool market = a->mode == PA_ALPACA_MARKET;
 		const ui_picture_state* icon = &a->side.app_icon;
 		const ld_rectf icon_bounds = icon->control.bounds;
+		const ld_rectf account = a->side.account_mode.control.bounds;
+		const ld_rectf refresh = a->side.refresh.control.bounds;
+		const ld_rectf offline = a->work.offline.control.bounds;
+		if (account.width < 120 || refresh.width <= 0 || refresh.x + refresh.width > a->side.view.bounds.width ||
+		    a->work.input.control.bounds.width <= 0 || a->work.load.control.bounds.width <= 0 || offline.width <= 0 ||
+		    offline.x + offline.width > view->bounds.width || a->work.status.control.bounds.height <= 0)
+		{
+			fputs("Alpaca demo clipped the account or research controls.\n", stderr);
+			pf_quit(1);
+			return UI_DONE;
+		}
 		if (icon->texture.generation == 0 || fabsf(icon_bounds.width - 72.0f) > 0.01f ||
 		    fabsf(icon_bounds.height - 72.0f) > 0.01f ||
 		    icon_bounds.x + icon_bounds.width > a->side.account_mode.control.bounds.x)
@@ -1128,6 +1146,11 @@ static uint32_t work_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 		}
 		else if (!a->smoke_switched)
 		{
+			if (pf_window_set_size(WIN_MAIN, (ld_size){740, 560}) != DD_OK)
+			{
+				pf_quit(1);
+				return UI_DONE;
+			}
 			const bool live = !a->account_live;
 			const uint32_t target = live ? ID_ACCOUNT_LIVE : ID_ACCOUNT_PAPER;
 			const ui_event select = {.type = UI_EV_SELECT, .id = ID_ACCOUNT_MODE, .in.value = target};
