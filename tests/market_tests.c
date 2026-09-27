@@ -1026,6 +1026,44 @@ static void market_walk_gap(dd_test* t)
 	pa_test_folder_remove(t, folder);
 }
 
+/* Settings are chosen on validation, so no validation bar may be a bar any fold is tested on, in this fold or another.
+   Without validation the test windows run on from each other. */
+static void market_folds_disjoint(dd_test* t)
+{
+	pa_experiment_config config = pa_experiment_config_default();
+	config.train_bars = 100;
+	config.test_bars = 40;
+	config.gap_bars = 5;
+	const int32_t valids[] = {0, 10, 40, 90};
+	for (size_t v = 0; v < sizeof valids / sizeof valids[0]; v += 1)
+	{
+		config.valid_bars = valids[v];
+		pa_fold* folds = NULL;
+		size_t count = 0;
+		dd_error err = {DD_OK, {0}};
+		DD_EXPECT_STATUS(t, DD_OK, pa_make_folds(&config, 7, 1000, t->alloc, &folds, &count, &err));
+		DD_EXPECT(t, count >= 3);
+		for (size_t i = 0; i < count; i += 1)
+		{
+			DD_EXPECT(t, folds[i].train_end + 5 <= folds[i].test_start && folds[i].test_end <= 1000);
+			if (i > 0)
+			{
+				const int32_t apart = valids[v] == 0 ? 0 : valids[v] + 10;
+				DD_EXPECT_EQ_I64(t, folds[i - 1].test_end + apart, folds[i].test_start);
+			}
+			for (size_t k = 0; valids[v] > 0 && k < count; k += 1)
+			{
+				DD_EXPECT(t, folds[i].valid_end + 5 <= folds[k].test_start ||
+				                 folds[k].test_end + 5 <= folds[i].valid_start);
+			}
+		}
+		if (folds != NULL)
+		{
+			dd_free(t->alloc, folds, count * sizeof(pa_fold));
+		}
+	}
+}
+
 /* The second field of the second line of text. */
 static dd_string second_field_of_second_line(const char* text, size_t len)
 {
@@ -1194,6 +1232,7 @@ static const dd_test_case market_cases[] = {
 	{"manifest_publication", market_manifest_publication},
 	{"failed_walk", market_failed_walk},
 	{"walk_gap", market_walk_gap},
+	{"folds_disjoint", market_folds_disjoint},
 };
 
 extern const dd_test_suite pa_market_suite;

@@ -1,8 +1,9 @@
 # Alpaca viewer
 
-`alpaca` shows an Alpaca account, Alpaca's market data, and research from SEC, FRED, the CFTC and FINRA. It is read
-only: it places no orders and changes nothing in the account. What it owns, its one worker, its cache and how it
-reaches the network are in [design.md](design.md#the-alpaca-viewer); this document is how to use it.
+`alpaca` shows an Alpaca account and price charts, with company filings from SEC, economic data from FRED and hedge
+funds' futures positions from the CFTC. It is read only: it places no orders and changes nothing in the account. What
+it owns, its workers, its cache and how it reaches the network are in [design.md](design.md#the-alpaca-viewer); this
+document is how to use it.
 
 ## Running it
 
@@ -25,18 +26,19 @@ Any other argument, or `--env` or `--symbol` without a value, stops the viewer b
 agent run keeps its log and settings in memory; any other run keeps them under the name `AlphaExperimentsAlpaca`.
 
 The window, **Alpha Experiments - Alpaca**, holds the **Portfolio** on the left and **Markets and research** on the
-right. On opening, the viewer reads the account and then charts the Market symbol. One request runs at a time; the
-controls that would change it are disabled until it returns.
+right, in four tabs: **Market**, **Filings**, **Economy** and **Positioning**. On opening, the viewer reads the
+account and charts the Market symbol at the same time. Every control keeps working while a request runs, and an answer
+to a question you have since changed is not shown.
 
 ## Keys
 
 | Key | Needed by |
 | --- | --- |
 | `ALPACA_API_KEY`, `ALPACA_API_SECRET` | The Portfolio and Market |
-| `SEC_USER_AGENT` | SEC: your name and contact email, sent as the User-Agent |
-| `FRED_API_KEY` | FRED / ALFRED |
+| `FRED_API_KEY` | Economy; [free from FRED](https://fred.stlouisfed.org/docs/api/api_key.html) |
+| `SEC_USER_AGENT` | Filings, optionally: your name and contact email, in place of the one the tab asks for |
 
-CFTC and FINRA read local files and need no key. The keys come from a `.env` file of `KEY=value` lines, with `#`
+Positioning needs no key. The keys come from a `.env` file of `KEY=value` lines, with `#`
 comments and quoted values allowed and nothing interpolated. Without `--env`, the viewer takes the first `.env` in the
 current directory and its parents, at most eight directories; `dd` runs it from the repository root, so a `.env` in
 the folder above the repository is found. Keep it there, outside the repository: price-app's `.gitignore` does not
@@ -48,8 +50,12 @@ The file is read again for each request, and a request stops before anything is 
 - `--env` names no file: "The file selected by --env was not found."
 - no `.env` is found: "Cannot load credentials: No .env within environment search depth"
 - the file does not parse: "Invalid .env: ..."
-- a key the request needs is missing or empty: "ALPACA_API_KEY is missing in .env.", or for the others "Set
-  SEC_USER_AGENT to your name and contact email in .env." and "Set FRED_API_KEY in .env to fetch first releases."
+- an Alpaca key is missing or empty: "ALPACA_API_KEY is missing in .env."
+- the FRED key is missing or empty: the Economy tab says "One free key needed", with **Get a free key**, which opens
+  FRED's page.
+
+Filings needs no `.env`: without a usable `SEC_USER_AGENT` it sends the contact it saved, or asks for one
+([Filings](#filings)).
 
 The last line of the Portfolio shows the `.env` the last request read, "no file selected", or "not read" in demo and
 offline modes. Why keys never reach the cache, the log or an error is in
@@ -58,7 +64,7 @@ offline modes. Why keys never reach the cache, the log or an error is in
 ## Checking the keys
 
 `--check-account` reads the account without opening a window, and `--check-providers` adds Alpaca's market data for
-the `--symbol` symbol's daily bars, SEC for `BE` and FRED / ALFRED for `DGS10`:
+the `--symbol` symbol's daily bars, SEC's filings for `BE`, FRED's `DGS10` and the CFTC's S&P 500 reports:
 
 ```powershell
 .\dd.ps1 alpaca --check-providers --live
@@ -66,9 +72,10 @@ the `--symbol` symbol's daily bars, SEC for `BE` and FRED / ALFRED for `DGS10`:
 
 Each prints `Account endpoint: <host> (Paper|Live)` and `.env: <path>`, then a line for each check: the account's
 "account, positions and watchlists loaded" with whether its quotes and 30-day equity are complete, and for the others
-the number of rows read. It exits 0 when everything passes, 1 when a check fails or the account's quotes or equity
-history are incomplete, and 2 with `--offline`, `--demo`, `--offscreen`, in an agent session or with a bad argument.
-A check writes nothing to the cache and prints neither keys nor account values.
+the number of rows read. The SEC check needs `SEC_USER_AGENT` in `.env`; it does not read the contact the Filings tab
+saved. It exits 0 when everything passes, 1 when a check fails or the account's quotes or equity history are
+incomplete, and 2 with `--offline`, `--demo`, `--offscreen`, in an agent session or with a bad argument. A check
+writes nothing to the cache and prints neither keys nor account values.
 
 ## The Portfolio
 
@@ -78,20 +85,21 @@ Under the **PORTFOLIO** heading are the **Paper** and **Live** tabs and **Refres
 - **30-day equity**: a line of the account's daily equity over the last 30 days, with the latest value; a day without
   a value is skipped, never filled. It reads "Not enough history" with fewer than two days and "Unavailable" when the
   request failed.
-- **Open positions**: each with its quantity, market value, unrealised P/L and price.
+- **Open positions**: each with its quantity, market value, unrealised P/L and price. A dash means Alpaca gave no
+  value for the position, as when it cannot price it; it is never shown as zero.
 - **Watchlists**: Alpaca's saved watchlists, grouped by name, each asset with its price and its change since the
   previous close.
 - The account's status, the endpoint (`Paper | paper-api.alpaca.markets` or `Live | api.alpaca.markets`) and the
   `.env` line.
 
 The viewer holds at most 256 positions, 256 watchlist entries in all and 32 watchlists; an account with more fails to
-load. Selecting a stock or a crypto pair in either table charts it in Market; any other asset reads "Charts are
-available for US equities and supported crypto pairs."
+load. Selecting a stock or a crypto pair in either table charts it in Market, and a stock becomes the Filings ticker
+too; any other asset reads "Charts are available for US equities and supported crypto pairs."
 
 **Refresh account** reads the account again; a failed refresh keeps the data on screen and says "Refresh failed;
 previous data." Selecting the other tab clears the portfolio and reads the other account, and the viewer never tries
 the other host by itself: an HTTP 401 or 403 from an account request reads "Check that the keys match Paper or Live",
-so select the tab your keys belong to before replacing them. Neither works while a request runs or while offline.
+so select the tab your keys belong to before replacing them. Neither works while offline.
 
 ### Prices
 
@@ -122,43 +130,71 @@ wheel scrolls and Ctrl with the wheel zooms about the pointer; the strip below s
 it moves what shows. The line above the chart gives the date, open, high, low, close and volume of the selected candle,
 or of the latest. Beside the frames, the symbol is labelled with its feed: `IEX equities | raw` or `Alpaca US crypto`.
 
-## Research
+## The research tabs
 
-| Mode | Input | Each row |
-| --- | --- | --- |
-| **SEC** | **Ticker / CIK**: a positive number is a CIK; anything else is a ticker, looked up in SEC's ticker list | A recent filing of any form: its filing date, acceptance time, form and accession number |
-| **FRED / ALFRED** | **Series ID**, such as `DGS10` | An observation as first released, over the last 3660 days; a missing value reads "Missing", never zero |
-| **CFTC** | **TFF CSV / TSV**: the path of a Traders in Financial Futures file | A market's report: its open interest, and the leveraged funds' long and short positions where the file has them |
-| **FINRA** | **Margin CSV / TSV**: the path of a margin statistics file with `month` and `debit_balances` columns | A month's debit balances in USD millions; a blank balance reads "Missing" |
+Filings, Economy and Positioning each open on something useful. Selecting a tab shows its saved data at once, labelled
+with its date, and refreshes it in the background; a tab loaded in the last ten minutes, or the last minute in Market,
+is not asked for again. **Load** always asks again. When a request fails, saved data stays on screen with the reason
+in the status line; with nothing to show, the tab gives the reason in the middle, with **Retry**.
 
-A row's **Known at (UTC)** column reads "Not provided" when the source gives no time. The table keeps the 256 most
-recent rows. A CFTC or FINRA file is read locally, up to 32 MiB: a name ending in `.tsv`, in any case, is
-tab-separated, and any other is comma-separated. Columns are found by their names in the first row; HTML and ZIP
-files, `.xlsx` workbooks among them, are refused. A query that returns nothing reads "No observations for this query."
+### Filings
+
+A company's recent filings with the US Securities and Exchange Commission, newest first: the date, the form, what the
+form is in plain words, and when SEC accepted it. The tab follows the US stock last charted in Market; type another
+**Ticker**, or a company's CIK number, to change it. Many funds have no ticker in SEC's list.
+
+| Filter | Forms |
+| --- | --- |
+| **All** | Every form |
+| **Reports** | Annual and quarterly: 10-K, 10-Q, 20-F, 40-F |
+| **News** | Material events: 8-K, 6-K |
+| **Insiders** | Officers', directors' and large holders' trades: 3, 4, 5 |
+
+Double-click a filing to open it on sec.gov in your browser. The table keeps the 256 most recent.
+
+SEC requires a name and contact email from every program that reads its filings, so the tab asks for yours the first
+time. It is kept in the viewer's settings on this computer and sent only to SEC, and the tab asks again if SEC refuses
+it. While it asks, turn on **Offline** to read filings already saved. `SEC_USER_AGENT` in `.env` is used instead when it
+is set.
+
+### Economy
+
+The last ten years of a series from FRED, the St. Louis Fed's database: the latest value and its change, a chart, and
+a table with the newest first. The list names the 10-year Treasury yield (shown first), the federal funds rate,
+inflation, unemployment, jobs, GDP, stock volatility and the yield curve; inflation is the CPI's change from a year
+earlier. For any other series, type its **Series ID** from [FRED](https://fred.stlouisfed.org).
+
+These are today's revised values, not those first published, so do not backtest on them.
+
+### Positioning
+
+How hedge funds are placed in a futures market: their long contracts less their short ones, as a chart and a weekly
+table with the change, both sides and the market's open interest. The list has the S&P 500 (shown first), Nasdaq-100,
+Russell 2000, VIX, 2-year and 10-year Treasury notes, euro, Japanese yen and Bitcoin.
+
+The figures are the CFTC's Traders in Financial Futures report, futures only, for the traders it calls leveraged
+funds. They are counted on a Tuesday and normally published that Friday. A net short is not always a bet on a fall:
+hedge funds often sell futures against shares or bonds they own.
 
 ## Offline and the cache
 
-Every successful Market or research request is saved to `market-research-v1.cdb`, a libcandledb file in the viewer's
+Every successful Market or research request is saved to `market-research-v2.cdb`, a libcandledb file in the viewer's
 data folder: `%LOCALAPPDATA%\AlphaExperimentsAlpaca` on Windows, and `AlphaExperimentsAlpaca` under `$XDG_DATA_HOME`
-or `~/.local/share` on Linux. One entry is kept for each mode, frame and input, so a later save replaces it; a CFTC or
-FINRA entry is keyed by its path.
+or `~/.local/share` on Linux. One entry is kept for each tab, frame or filter, and input, so a later save replaces it.
 
-When a request fails, the viewer shows the saved entry for the same query instead, labelled "Showing saved data" with
-its fetch time and why the request failed. **Offline**, or `--offline`, reads saved entries alone, with no keys read
-and no connection made; a query finds its entry by the same mode, frame and symbol, ticker, series or path. The
-status line ends in "Cache write failed" or "Cache read failed" when the file could not be used. The account is never
-saved: offline, the Portfolio reads "Offline: account data is not cached." Deleting the file loses nothing but the
-saved queries.
+**Offline**, or `--offline`, reads saved entries alone, with no keys read and no connection made; a query with none
+reads "There is no saved copy of this. Turn off Offline to load it." The status line adds "Could not save a copy for
+offline use" when the file could not be written. The account is never saved: offline, the Portfolio reads "Offline:
+account data is not cached." Deleting the file loses nothing but the saved queries.
 
 Training and the experiment viewer read CSV files, `.alpha` models, SPQB bars and runs, never this cache.
 
 ## Demo and agent sessions
 
-`--demo` shows two sample positions, two sample watchlists, an equity line, generated candles and one sample row in
-each research mode, with `sample-tff.csv` and `sample-margin.csv` as the CFTC and FINRA inputs. It reads no keys,
-opens no connection and writes no cache. `--offscreen` runs the demo without a window, as the `alpaca_offscreen` test
-does. An agent session (`-mcp`, `-tool:`) always runs the demo, so no account data reaches an agent; the viewer adds
-no tools to libdesktop's generic ones ([mcp.md](mcp.md)).
+`--demo` shows two sample positions, two sample watchlists, an equity line, and generated candles, filings, series and
+weekly reports. It reads no keys, opens no connection and no browser, and writes no cache. `--offscreen` runs the demo
+without a window, as the `alpaca_offscreen` test does. An agent session (`-mcp`, `-tool:`) always runs the demo, so no
+account data reaches an agent; the viewer adds no tools to libdesktop's generic ones ([mcp.md](mcp.md)).
 
 ## The app icon
 
@@ -180,7 +216,7 @@ and `alpaca-icon.bmp`, a 128-pixel bitmap with alpha. Without it, the script wri
 
 | Part | Files |
 | --- | --- |
-| The window, the worker, the keys and the checks | `src/alpaca_app.c` |
+| The window, the workers, the keys and the checks | `src/alpaca_app.c` |
 | The requests, the quotes and the cache | `src/alpaca.c`, `src/alpaca.h` |
 | The icon | `tools/generate_alpaca_icons.py`, `src/alpaca.ico`, `src/alpaca-icon.bmp` |
 | Tests: `alpaca_data`, `alpaca_offscreen`, `alpaca_unknown_argument`, `alpaca_agent` | `tests/alpaca_tests.c`, `CMakeLists.txt` |

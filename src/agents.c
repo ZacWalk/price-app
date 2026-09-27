@@ -299,6 +299,8 @@ static dd_status pa_make_dqn(pa_agent* a, const pa_dqn_config* config, int32_t s
 	    !pa_require(pa_valid_exploration(config->epsilon_start, config->epsilon_end, config->epsilon_decay_steps),
 	                "DQN", "--epsilon-decay must be at least 0", err) ||
 	    !pa_require(config->switch_margin >= 0, "DQN", "--switch-margin must be at least 0", err) ||
+	    !pa_require(pa_finite(config->huber_delta) && config->huber_delta > 0, "DQN", "--huber-delta must be positive",
+	                err) ||
 	    !pa_require(state_size > 0 && config->replay_capacity > 0 && config->replay_warmup > 0 &&
 	                    config->replay_warmup <= config->replay_capacity && config->train_every > 0 &&
 	                    config->hidden_count >= 0 && config->hidden_count <= PA_HIDDEN_MAX,

@@ -16,7 +16,7 @@ network.
 | Store | Plain files: SPQB bar files, a run directory per experiment and `.alpha` models. libcandledb holds the Alpaca viewer's cache. |
 | The CLI, `cli` | Parses a command, runs it on one thread and prints its result. |
 | The experiment viewer, `app` | Charts bars with a run's positions and equity, or replays a model over CSV data. It reads and never writes. |
-| The Alpaca viewer, `alpaca` | A read-only view of an Alpaca account, market data and SEC, FRED, CFTC and FINRA research, with an offline cache in libcandledb. |
+| The Alpaca viewer, `alpaca` | A read-only view of an Alpaca account, market data, and SEC, FRED and CFTC research, with an offline cache in libcandledb. |
 
 `cli` and `app` link `price_core`, the library of everything but the programs. The Alpaca viewer links `alpaca.c`
 and `common.c` alone: it shares no market model with the rest.
@@ -32,19 +32,22 @@ and `common.c` alone: it shares no market model with the rest.
 - **The experiment viewer** keeps one static `pa_viewer`: the loaded series, the model, the run's per-bar equity and
   position, and the view's block. A replay result is one packed block, `pa_replay_result`, made by the job and copied
   into the viewer's arrays when it arrives.
-- **The Alpaca viewer** keeps one static `alpaca_app` with the query, the last snapshot and the views. A request's
-  result is one block, `job_result`, holding an account or a snapshot. Its keys live in an arena of their own that
-  `fetch_online` frees before it returns, with the responses' arena.
+- **The Alpaca viewer** keeps one static `alpaca_app` with a page for each tab, its query and last snapshot, and the
+  views. A request's result is one block, `job_result`, holding an account or a snapshot. Its keys live in an arena of
+  their own that `fetch_online` frees before it returns, with the responses' arena.
 
 ## Threads
 
 The CLI starts no thread: a walk, a fit and a download run on the caller's.
 
-Each viewer makes a pool of one thread with one strand (`sys_tasks_create`, `sys_strand_start`) and posts one job at
-a time, while `busy` disables the controls that would change what the job reads. The job posts its result as one block
-to the view with the view's generation (`pf_post_block`), and the view checks the block with `dd_block_check` before
-reading it. The experiment viewer drops a result whose generation is stale. A replay asked for on the command line,
-before the window exists, runs on the caller's thread.
+The experiment viewer makes a pool of one thread with one strand (`sys_tasks_create`, `sys_strand_start`) and posts
+one job at a time, while `busy` disables the controls that would change what the job reads. The Alpaca viewer has two
+threads and two strands, so the account and a tab load together; each strand runs one job, `wanted` notes that another
+is due, and no control is disabled. A tab's job posts its saved entry first and the network's answer second. A job
+posts its result as one block to the view with the view's generation (`pf_post_block`), and the view checks the block
+with `dd_block_check` before reading it. Both viewers drop a result whose generation is stale, and the Alpaca viewer
+one whose query is no longer its tab's. A replay asked for on the command line, before the window exists, runs on the
+caller's thread.
 
 ## Acquisition and publication
 
@@ -115,8 +118,14 @@ Lookbacks count bars, not time, so changing the interval changes every horizon.
   control (shuffled only among returns of the same elapsed duration on generic data) and a rotated-timing control, the
   median by Sharpe of eight rotations. A rotation counter-rotates the returns the walk was scored on across every
   record, so each keeps its position, cost and elapsed time. If the shuffled control's ensemble Sharpe exceeds the
-  real one's and 0.5, the
-  walk prints `FAILED CONTROL` and exits 1. The console adds each variant's break-even cost and the headline by year.
+  real one's and 0.5, the walk prints `FAILED CONTROL` and exits 1. The console adds each variant's break-even cost
+  and the headline by year. The controls and the cost curve re-score decisions; nothing is retrained for them.
+- **Folds**: a fold is `--train`, `--gap` and `--test` bars, with `--valid` and a second gap before the test when there
+  is a validation window, and a learner carries its weights or table into the next. With a validation window, each fold
+  starts `--valid`, `--test` and two gaps after the last, so no validation bar is ever a test bar, in any fold, and the
+  tests have holes between them. With `--valid 0` it starts `--test` bars after the last, and the tests are contiguous.
+  A setting chosen on validation pooled over the folds still uses data later than the early tests
+  ([experiments.md](experiments.md#what-the-evidence-can-bear)).
 - **Selection**: parameters are chosen on `--valid`; the saved policy is the first seed, fixed before any test window
   is scored.
 - **Annualisation**: generic data counts the scored transitions over their elapsed time on a 365.25-day year; Binance
@@ -127,8 +136,8 @@ Lookbacks count bars, not time, so changing the interval changes every horizon.
 A run is a new directory, `<agent>-<stamp>-m<ms>-s<seed>`, under `--out`, refused if it exists. It is text first, so
 it reads without the program: `manifest.txt` (`key=value`), `metrics.csv`, `equity.csv`, `learning.csv` and the first
 seed's `policy.csv` (Q-table) or `weights.bin` (DQN). The manifest records the agent, the evaluation contract
-(`fold-trades-matched-random-v2`), the bar format and feature profile, the decision time and horizon, the data hash,
-the seeds, windows, costs, the reward's costs (`reward_costs`) and hyperparameters, and
+(`disjoint-validation-matched-random-v3`), the bar format and feature profile, the decision time and horizon, the data
+hash, the seeds, windows, costs, the reward's costs (`reward_costs`) and hyperparameters, and
 `dependency_manifest_sha256`, the hash of the pins. A DQN run also records `dqn_numerics`, `dqn_model_format` and
 `libcmlp_revision`, the pinned libnncpu commit; `verify` reads that key back by that name. Real numbers are written to
 17 significant digits, so they read back exactly.
@@ -141,8 +150,8 @@ and `verify` take a run as complete by its manifest alone, so such a directory i
 `cli verify` re-hashes the bars (`DATA CHANGED`, exit 1), checks the contracts and the DQN's numerics and revision
 (exit 2 on a mismatch), re-runs the configuration under `<root>/verify` and compares every artifact byte for byte
 (`NOT REPRODUCED`, exit 1). A learner (`dqn` or `qtable`) recorded before its training reward charged the episode-end
-liquidation has no `reward_costs` key, and is refused with `reward contract mismatch` (exit 2) rather than re-run to other
-numbers. A reproduction needs the pinned build: `-DDD_SIBLINGS=OFF`. Determinism rests on
+liquidation has no `reward_costs` key, and is refused with `reward contract mismatch` (exit 2) rather than re-run to
+other numbers. A reproduction needs the pinned build: `-DDD_SIBLINGS=OFF`. Determinism rests on
 `pa_rng` seeded from the configuration, binary64 everywhere but the DQN, the DQN's checked binary32 conversion in
 `network.c`, and the compiler flags in `price_options`.
 
@@ -171,13 +180,14 @@ window, reports and exits, and `-mcp` serves the window to an agent ([mcp.md](mc
 
 ## The Alpaca viewer
 
-The viewer's modes are Market, SEC, FRED / ALFRED, CFTC and FINRA, with the account in a side view. Market and the
-account go to Alpaca; SEC and FRED go through libfindata's client; CFTC and FINRA parse a local CSV or TSV the user
-names, of at most 32 MiB, and reach no network. A successful market or research result is written to
-`market-research-v1.cdb` in the application's data folder, keyed by the FNV-1a hash of its mode, frame and input, and
-read back when a fetch fails or `--offline` is set; every entry is validated on reading. The account is never cached.
-`--demo`, `--offscreen` and agent mode use built-in data and touch neither the network nor the cache. Its use is in
-[alpaca.md](alpaca.md).
+The viewer's tabs are Market, Filings, Economy and Positioning, with the account in a side view. Market and the
+account go to Alpaca, Filings to SEC, Economy to FRED and Positioning to the CFTC's public reporting service, all
+through libfindata's client. A successful market or research result is written to `market-research-v2.cdb` in the
+application's data folder, keyed by the FNV-1a hash of its mode, frame, filter and input. It is read back before every
+fetch, so a tab has something to show at once, and alone when `--offline` is set; every entry is validated on reading.
+Economy shows latest revised values, which carry look-ahead, so nothing the viewer shows feeds an experiment. The
+account is never cached. `--demo`, `--offscreen` and agent mode use built-in data and touch neither the network nor
+the cache. Its use is in [alpaca.md](alpaca.md).
 
 ## Network and credentials
 
@@ -188,11 +198,12 @@ read back when a fetch fails or `--offline` is set; every entry is validated on 
   stops a request after ten minutes or past `--max-archive-bytes`. It fetches archives one at a time.
 - The Alpaca viewer allows 8 seconds and 16 MiB a response. Its hosts are fixed: `api.alpaca.markets` (live) or
   `paper-api.alpaca.markets` (paper, the default) for the account, `data.alpaca.markets` for market data, and
-  libfindata's own for SEC and FRED, where libfindata paces SEC's requests.
+  libfindata's own for SEC and FRED, and `publicreporting.cftc.gov`, where libfindata paces SEC's requests.
 - Keys never appear in source, tests or CI. The Alpaca viewer reads them from `--env <file>`, or from the nearest
   `.env` found upward, for each request alone: `ALPACA_API_KEY` and `ALPACA_API_SECRET`, `SEC_USER_AGENT` (a name and
-  contact address, which SEC asks for) and `FRED_API_KEY`. They are never written to the cache or the log, and agent
-  mode reads none. The Binance archives need no key.
+  contact address, which SEC asks for) and `FRED_API_KEY`. Without `SEC_USER_AGENT`, it sends SEC the contact the
+  Filings tab saved in the application's settings (`sec`, `contact`). Keys are never written to the cache or the log,
+  and agent mode reads none. The Binance archives need no key.
 - `tools/download_equity_context.py` reads the same two Alpaca keys from the file `--env` names and fetches five-minute
   SIP bars from `data.alpaca.markets` with three workers, through no proxy and following no redirect. It waits 45
   seconds for a response, and retries a dropped connection and HTTP 429, 500, 502, 503 and 504 after 1, 2, 4 and 8
@@ -212,5 +223,5 @@ read back when a fetch fails or `--offline` is set; every entry is validated on 
 | Runs | `run.c` `pa_run_writer_open`, `pa_run_writer_write_manifest` (published last), `pa_read_run_equity`; `cli.c` `pa_check_contracts`, `pa_compare_runs` |
 | Models | `model.c` `pa_model_train`, `pa_model_load`, `pa_model_replay` |
 | Experiment viewer | `app.c` `replay_job`, `replay_done`, `simulate` |
-| Alpaca viewer | `alpaca_app.c` `load_env`, `fetch_online`, `run_job`, `job_done`, `check_providers`; `alpaca.c` `pa_alpaca_cache_read`, `pa_alpaca_cache_write` |
+| Alpaca viewer | `alpaca_app.c` `load_env`, `fetch_online`, `run_job`, `load_page`, `check_providers`; `alpaca.c` `pa_alpaca_read_research`, `pa_alpaca_cache_read`, `pa_alpaca_cache_write` |
 | Determinism | `common.h` `pa_rng`; `CMakeLists.txt` `price_options` |

@@ -350,11 +350,13 @@ static const char pa_usage_text[] =
 	"             [--cost-activity 0] [--hold-penalty 0] [--lr 3e-4]\n"
 	"             [--lr-decay 1] [--switch-margin 0] [--hidden 64,64]\n"
 	"             [--gamma 0.99] [--epsilon-decay 200000] [--batch 32]\n"
-	"             [--target-sync 2000] [--q-lr 0.1] [--seed 1] [--out runs]\n"
+	"             [--target-sync 2000] [--huber-delta 1] [--q-lr 0.1] [--seed 1]\n"
+	"             [--out runs]\n"
 	"      Walk-forward train and evaluate, with baselines, a cost curve\n"
 	"      (1, 2, 5, 10 bps) and shuffled and rotated controls. The headline\n"
 	"      is the vote of all seeds; no artifact is picked on the test window.\n"
-	"      Parameters are chosen on --valid, never on the test table. Prints\n"
+	"      Parameters are chosen on --valid, never on the test table; with it,\n"
+	"      no fold validates on a bar any fold tests. Prints\n"
 	"      each variant's break-even round-trip cost and the headline by\n"
 	"      calendar year with a rotated timing control inside each year.\n"
 	"      Agents: flat, long, short, random, crossover, breakout, qtable, dqn\n\n"
@@ -958,6 +960,7 @@ static void pa_config_from(pa_cli* c, pa_experiment_config* config)
 	config->dqn.batch_size = pa_cli_whole(c, "batch", config->dqn.batch_size);
 	config->dqn.target_sync = pa_cli_whole(c, "target-sync", config->dqn.target_sync);
 	config->dqn.switch_margin = pa_cli_real(c, "switch-margin", config->dqn.switch_margin);
+	config->dqn.huber_delta = pa_cli_real(c, "huber-delta", config->dqn.huber_delta);
 
 	config->tabular.learning_rate = pa_cli_real(c, "q-lr", config->tabular.learning_rate);
 	config->tabular.discount = config->dqn.discount;
@@ -1595,7 +1598,7 @@ static bool pa_differs(const pa_manifest* m, const char* key, const char* expect
 /* 0 when the recorded feature, prediction and market contracts hold for series, else 2 after saying which broke. */
 static int32_t pa_check_contracts(pa_cli* c, const pa_manifest* summary, const pa_series* series)
 {
-	if (pa_differs(summary, "evaluation_contract", "fold-trades-matched-random-v2"))
+	if (pa_differs(summary, "evaluation_contract", "disjoint-validation-matched-random-v3"))
 	{
 		pa_err("evaluation contract mismatch; use the recorded compatible revision; no implicit migration\n");
 		return 2;
@@ -1712,6 +1715,7 @@ static int32_t pa_recorded_config(pa_cli* c, const pa_manifest* summary, const c
 	config->dqn.batch_size = (int32_t)pa_recorded_integer(summary, "batch", config->dqn.batch_size);
 	config->dqn.target_sync = (int32_t)pa_recorded_integer(summary, "target_sync", config->dqn.target_sync);
 	config->dqn.switch_margin = pa_recorded_real(summary, "switch_margin", config->dqn.switch_margin);
+	config->dqn.huber_delta = pa_recorded_real(summary, "huber_delta", config->dqn.huber_delta);
 
 	config->tabular.learning_rate = pa_recorded_real(summary, "q_lr", config->tabular.learning_rate);
 	config->tabular.discount = config->dqn.discount;
@@ -1931,7 +1935,8 @@ static int32_t pa_dispatch(pa_cli* c, const char* command)
 		                                    "epochs",       "cost-bps", "slippage-bps",  "cost-activity",
 		                                    "hold-penalty", "lr",       "lr-decay",      "switch-margin",
 		                                    "hidden",       "gamma",    "epsilon-decay", "batch",
-		                                    "target-sync",  "q-lr",     "seed",          "out"};
+		                                    "target-sync",  "q-lr",     "seed",          "out",
+		                                    "huber-delta"};
 		PA_KNOWN(c, known);
 		return c->failed ? 2 : pa_command_walk(c);
 	}

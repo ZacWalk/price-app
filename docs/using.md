@@ -83,6 +83,10 @@ chronological windows.
 ```
 
 The window sizes are examples, not tuned settings. Select on validation only and compare matched calendar spans.
+With `--valid`, folds step far enough apart that no validation window overlaps a test, which leaves holes between the
+tests. A fixed rule chooses nothing: give it `--valid 0` to test every bar
+([design.md](design.md#the-evaluation-contract)). `--huber-delta` sets the error, in basis points, at which the DQN's
+loss turns linear; the default is 1.
 `patterns --block` is an explicit number of observed bars for generic data; do not assume 26 suits another interval
 or market. Trade-flow and UTC-seasonality studies are unavailable in the generic profile.
 
@@ -127,8 +131,9 @@ scored on the next window's first bar ([design.md](design.md#the-evaluation-cont
 ```
 
 `verify` checks the data/metadata hash and feature/prediction contract before re-running the recorded configuration,
-then requires the rerun's result artifacts to be byte-identical to the recorded ones (exit 1 otherwise). Generic
-annualisation uses the elapsed time of scored transitions; exposure fractions remain fractions of observed bars.
+then requires the rerun's result artifacts to be byte-identical to the recorded ones (exit 1 otherwise). A run that
+prints `FAILED CONTROL` also exits 1 when it reproduces, so read the last line. Generic annualisation uses the elapsed
+time of scored transitions; exposure fractions remain fractions of observed bars.
 
 In **View**, use **Open bars** to choose the run's SPQB file and **Open saved run** to choose the directory
 containing `manifest.txt` and `equity.csv`. View shows the model's recorded decisions and cumulative net log return,

@@ -34,7 +34,8 @@ foreach ($a in $first) {
     }
 }
 if ($IsWindows) {
-    # Keep exact v1 positions, gross, costs and equity while metrics and random evaluation use the v2 contract.
+    # Keep exact v1 positions, gross, costs and equity while metrics, random evaluation and the fold layout follow the
+    # current contract. A gap of 1100 and no validation trains and tests on the bars v1 did with --valid 500 --gap 300.
     $expected = @{
         flat='8B9DC0C888CB6C59C8138CEA115723FAC88909CC4D09E7483B4712C9E8E0A6C9'
         long='72112EF1F26F0D6113E9FF2C83EFE679E5FFC41720C8A93FB4F479A7BB2A8763'
@@ -43,7 +44,8 @@ if ($IsWindows) {
         breakout='2F33F3DAA020F7DC7B3637FB4F60ABE6DF15844FD31AAF639D6559263E040621'
         qtable='B513AD920D058218CDFC811CB7C77D30E99D06E79847FF65219A60BCBBB4F11F'
     }
-    foreach ($a in $first | Where-Object { $_.agent -in $expected.Keys }) {
+    & "$PSScriptRoot/agents.ps1" -Cli $Cli -Root "$root/pinned" -Bars $bars -Agents @($expected.Keys) -Valid 0 -Gap 1100
+    foreach ($a in Get-Content "$root/pinned/summary.json" -Raw | ConvertFrom-Json) {
         $checks++
         if ($a.equity -cne $expected[$a.agent]) { throw "$($a.agent) differs from the pre-fix v1 equity baseline" }
     }
@@ -130,6 +132,20 @@ if ($LASTEXITCODE -ne 2 -or $output -notmatch 'legacy runs require') { throw 'Le
 $output = & $Cli verify --run legacy-run --root "$root/legacy" 2>&1 | Out-String
 $checks++
 if ($LASTEXITCODE -ne 2 -or $output -notmatch 'reward contract mismatch') { throw "A learner recorded before its reward contract was not refused:`n$output" }
+# A run whose folds could validate on earlier test bars is refused, not re-run over other windows.
+[IO.File]::WriteAllText("$legacy/manifest.txt", ($text -replace '(?m)^evaluation_contract=.*$', 'evaluation_contract=fold-trades-matched-random-v2'))
+$output = & $Cli verify --run legacy-run --root "$root/legacy" 2>&1 | Out-String
+$checks++
+if ($LASTEXITCODE -ne 2 -or $output -notmatch 'evaluation contract mismatch') { throw "A run under the v2 fold layout was not refused:`n$output" }
+# The Huber threshold changes training, and verify has to bring it back or the re-run is another experiment.
+$huber = "$root/huber"
+$null = & $Cli walk --bars $bars --agent dqn --seeds 1 --train 5000 --valid 500 --gap 300 --test 2000 --episode 1000 --epochs 1 --hidden 8,8 --batch 8 --target-sync 50 --seed 7 --huber-delta 16 --out $huber 2>&1
+$run = (Get-ChildItem $huber -Directory | Select-Object -First 1).Name
+$output = & $Cli verify --run $run --root $huber 2>&1 | Out-String
+$checks++
+if ((Get-Content "$huber/$run/manifest.txt" -Raw) -notmatch '(?m)^huber_delta=16' -or $output -notmatch 'reproduced: \d+ recorded artifacts byte-identical') {
+    throw "A run with --huber-delta 16 was not recorded and reproduced:`n$output"
+}
 [IO.File]::WriteAllText("$legacy/manifest.txt", ($text -replace '(?m)^libcmlp_revision=.*$', ('libcmlp_revision=' + ('0' * 40))))
 $output = & $Cli verify --run legacy-run --root "$root/legacy" 2>&1 | Out-String
 $checks++
@@ -167,6 +183,7 @@ if (@(Get-ChildItem "$root/invalid" -Directory -ErrorAction SilentlyContinue).Co
 foreach ($case in @(@('--batch', '0', '--batch must be at least 1'), @('--target-sync', '0', '--target-sync must be at least 1'),
     @('--lr', '0', '--lr must be positive'), @('--lr-decay', '0', '--lr-decay must be positive'),
     @('--gamma', '2', '--gamma must be in \[0, 1\]'), @('--switch-margin', '-1', '--switch-margin must be at least 0'),
+    @('--huber-delta', '0', '--huber-delta must be positive'),
     @('--batch', '4294967297', '--batch 4294967297 is out of range'), @('--seeds', '4294967297', '--seeds 4294967297 is out of range'),
     @('--q-lr', '0.5x', "bad finite number --q-lr '0\.5x'"), @('--gamma', '0.9.9', "bad finite number --gamma '0\.9\.9'"),
     @('--cost-bps', '-5', '--cost-bps must be at least 0'), @('--slippage-bps', '-1', '--slippage-bps must be at least 0'),

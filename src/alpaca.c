@@ -15,7 +15,7 @@
 
 enum
 {
-	SNAPSHOT_VERSION = 1,
+	SNAPSHOT_VERSION = 2,
 	SECONDS_PER_DAY = 86400,
 	QUOTE_BATCH = 32
 };
@@ -71,26 +71,63 @@ bool pa_alpaca_symbol_valid(dd_string symbol)
 	return true;
 }
 
+bool pa_alpaca_query_same(const pa_alpaca_query* a, const pa_alpaca_query* b)
+{
+	return a->mode == b->mode && a->frame == b->frame && a->forms == b->forms && strcmp(a->input, b->input) == 0;
+}
+
+bool pa_alpaca_contact_valid(dd_string contact)
+{
+	if (contact.len >= PA_ALPACA_CONTACT)
+	{
+		return false;
+	}
+	bool space = false, at = false, name = false, dot = false;
+	for (size_t i = 0; i < contact.len; ++i)
+	{
+		const uint8_t c = contact.p[i];
+		if (c < ' ' || c > '~')
+		{
+			return false;
+		}
+		name = name || (!at && !space && c != ' ' && c != '@');
+		space = space || (name && c == ' ');
+		dot = dot || (at && c == '.' && i + 1 < contact.len);
+		at = at || (c == '@' && i > 0 && contact.p[i - 1] != ' ');
+	}
+	return name && space && at && dot;
+}
+
 dd_status pa_alpaca_query_set(pa_alpaca_query* query, pa_alpaca_mode mode, pa_alpaca_frame frame, dd_string input,
                               dd_error* err)
 {
 	if ((uint32_t)mode >= PA_ALPACA_ACCOUNT || (uint32_t)frame > PA_ALPACA_1DAY || input.len == 0 ||
 	    input.len >= sizeof query->input || !fg_utf8_valid(input, true))
 	{
-		return pa_fail(err, DD_INVALID_ARGUMENT, "Enter a symbol, series ID or data source for this view.");
+		return pa_fail(err, DD_INVALID_ARGUMENT, "Enter a symbol, ticker or series ID.");
+	}
+	if (mode == PA_ALPACA_POSITIONING && input.len > 12)
+	{
+		return pa_fail(err, DD_INVALID_ARGUMENT, "Invalid CFTC contract code.");
 	}
 	memset(query, 0, sizeof *query);
 	query->mode = mode;
 	query->frame = mode == PA_ALPACA_MARKET ? frame : PA_ALPACA_1DAY;
 	copy_text(query->input, sizeof query->input, input);
-	if (mode == PA_ALPACA_MARKET || mode == PA_ALPACA_SEC || mode == PA_ALPACA_FRED)
+	for (size_t i = 0; i < input.len; ++i)
 	{
-		for (size_t i = 0; i < input.len; ++i)
+		const char c = query->input[i];
+		if (c >= 'a' && c <= 'z')
 		{
-			if (query->input[i] >= 'a' && query->input[i] <= 'z')
-			{
-				query->input[i] = (char)(query->input[i] - 'a' + 'A');
-			}
+			query->input[i] = (char)(c - 'a' + 'A');
+		}
+		else if (mode == PA_ALPACA_FILINGS && c == '.')
+		{
+			query->input[i] = '-'; /* a share class: Alpaca's BRK.B is SEC's BRK-B */
+		}
+		else if (mode == PA_ALPACA_POSITIONING && !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+		{
+			return pa_fail(err, DD_INVALID_ARGUMENT, "Invalid CFTC contract code.");
 		}
 	}
 	if (mode == PA_ALPACA_MARKET && !pa_alpaca_symbol_valid(dd_string_cstr(query->input)))
@@ -213,6 +250,17 @@ static void asset_symbol(pa_alpaca_asset* item, const fg_json* row, dd_string sy
 	item->unsupported = true;
 }
 
+/* Alpaca sends null for a position it cannot price: NaN, which the viewer shows as a dash, never as zero. */
+static bool position_money(const fg_json* value, double* out)
+{
+	if (value == NULL || fg_json_type(value) == FG_JSON_NULL)
+	{
+		*out = (double)NAN;
+		return true;
+	}
+	return fg_s_decimal(fg_json_string(value), out, NULL) == DD_OK;
+}
+
 static dd_status account_assets(const fg_json* array, pa_alpaca_asset* assets, uint32_t* count, bool positions,
                                 dd_error* err)
 {
@@ -235,8 +283,8 @@ static dd_status account_assets(const fg_json* array, pa_alpaca_asset* assets, u
 		pa_alpaca_asset* item = &assets[*count];
 		asset_symbol(item, row, symbol);
 		if (positions && (fg_s_decimal(fg_json_string(field(row, "qty")), &item->quantity, NULL) != DD_OK ||
-		                  fg_s_decimal(fg_json_string(field(row, "market_value")), &item->value, NULL) != DD_OK ||
-		                  fg_s_decimal(fg_json_string(field(row, "unrealized_pl")), &item->pnl, NULL) != DD_OK))
+		                  !position_money(field(row, "market_value"), &item->value) ||
+		                  !position_money(field(row, "unrealized_pl"), &item->pnl)))
 		{
 			return pa_fail(err, DD_MALFORMED, "Alpaca returned an invalid position.");
 		}
@@ -659,191 +707,364 @@ dd_status pa_alpaca_read_market(fg_client* client, pa_alpaca_credentials keys, c
 	return DD_OK;
 }
 
-/* Keep the most recent rows even when the source delivers them oldest-first or interleaves markets. */
-static pa_alpaca_row* research_row(pa_alpaca_snapshot* out, int64_t date, int64_t known)
+/* What a form is, in plain words; an amendment ends in /A. */
+static const char* form_name(dd_string form)
 {
+	static const struct
+	{
+		const char* prefix;
+		const char* name;
+	} names[] = {
+		{"10-KT", "Annual report (transition period)"},
+		{"10-K", "Annual report"},
+		{"10-Q", "Quarterly report"},
+		{"20-F", "Annual report (foreign company)"},
+		{"40-F", "Annual report (Canadian company)"},
+		{"8-K", "News: a material event"},
+		{"6-K", "News (foreign company)"},
+		{"NT ", "Notice of a late report"},
+		{"144", "Planned insider sale"},
+		{"13F", "Fund holdings"},
+		{"SC 13", "Large shareholder"},
+		{"SCHEDULE 13", "Large shareholder"},
+		{"DEF", "Proxy statement: votes and pay"},
+		{"PRE", "Preliminary proxy statement"},
+		{"ARS", "Annual report to shareholders"},
+		{"11-K", "Employee savings plan report"},
+		{"S-1", "Share offering registration"},
+		{"S-3", "Share offering registration"},
+		{"S-4", "Merger or exchange registration"},
+		{"S-8", "Employee share plan registration"},
+		{"424B", "Prospectus"},
+		{"FWP", "Offering terms"},
+		{"SD", "Conflict minerals report"},
+	};
+	if (form.len > 0 && (form.len == 1 || form.p[1] == '/'))
+	{
+		switch (form.p[0])
+		{
+		case '3': return "Insider's first holdings";
+		case '4': return "Insider trade";
+		case '5': return "Insider's annual statement";
+		default: break;
+		}
+	}
+	for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i)
+	{
+		const size_t len = strlen(names[i].prefix);
+		if (form.len >= len && memcmp(form.p, names[i].prefix, len) == 0)
+		{
+			return names[i].name;
+		}
+	}
+	return "Other filing";
+}
+
+/* Keep the most recent filings, newest first. */
+static dd_status on_filing(void* user, const fg_sec_filing* record, dd_error* err)
+{
+	pa_alpaca_snapshot* out = user;
+	int64_t date = 0, accepted = INT64_MIN;
+	dd_status status = fg_s_date(record->filing_date, &date, err);
+	if (status == DD_OK && record->acceptance_datetime.len != 0)
+	{
+		uint32_t nanos = 0;
+		status = fg_s_timestamp(record->acceptance_datetime, &accepted, &nanos, err);
+	}
+	if (status != DD_OK)
+	{
+		return status;
+	}
 	uint32_t at = 0;
-	while (at < out->count && out->data.rows[at].date >= date)
+	while (at < out->count && out->data.filings[at].date >= date)
 	{
 		++at;
 	}
 	if (at == PA_ALPACA_ROWS)
 	{
-		return NULL;
+		return DD_OK;
 	}
 	if (out->count < PA_ALPACA_ROWS)
 	{
 		++out->count;
 	}
-	memmove(&out->data.rows[at + 1], &out->data.rows[at], (out->count - at - 1) * sizeof out->data.rows[0]);
-	pa_alpaca_row* row = &out->data.rows[at];
+	pa_alpaca_filing* row = &out->data.filings[at];
+	memmove(row + 1, row, (out->count - at - 1) * sizeof *row);
 	memset(row, 0, sizeof *row);
 	row->date = date;
-	row->known = known;
-	return row;
-}
-
-static dd_status on_filing(void* user, const fg_sec_filing* record, dd_error* err)
-{
-	int64_t date = 0, known = INT64_MIN;
-	dd_status status = fg_s_date(record->filing_date, &date, err);
-	if (status != DD_OK)
+	row->accepted = accepted;
+	copy_text(row->form, sizeof row->form, record->form);
+	const bool amended = record->form.len > 2 && memcmp(record->form.p + record->form.len - 2, "/A", 2) == 0;
+	(void)snprintf(row->name, sizeof row->name, "%s%s", form_name(record->form), amended ? " (amended)" : "");
+	copy_text(row->accession, sizeof row->accession, record->accession);
+	if (record->primary_document.len < sizeof row->document)
 	{
-		return status;
-	}
-	if (record->acceptance_datetime.len != 0)
-	{
-		uint32_t nanos = 0;
-		status = fg_s_timestamp(record->acceptance_datetime, &known, &nanos, err);
-		if (status != DD_OK)
-		{
-			return status;
-		}
-	}
-	pa_alpaca_row* row = research_row(user, date, known);
-	if (row != NULL)
-	{
-		copy_text(row->item, sizeof row->item, record->form);
-		copy_text(row->detail, sizeof row->detail, record->accession);
+		copy_text(row->document, sizeof row->document, record->primary_document);
 	}
 	return DD_OK;
 }
 
+static bool path_safe(const char* text)
+{
+	for (; *text != 0; ++text)
+	{
+		const char c = *text;
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+		      c == '_' || c == '/'))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool pa_alpaca_filing_url(uint64_t cik, const pa_alpaca_filing* filing, char* out, size_t capacity)
+{
+	char folder[sizeof filing->accession];
+	size_t len = 0;
+	for (const char* c = filing->accession; *c != 0; ++c)
+	{
+		if (*c >= '0' && *c <= '9')
+		{
+			folder[len++] = *c;
+		}
+		else if (*c != '-')
+		{
+			return false;
+		}
+	}
+	folder[len] = 0;
+	if (cik == 0 || len != 18 || !path_safe(filing->document))
+	{
+		return false;
+	}
+	const int n = snprintf(out, capacity, "https://www.sec.gov/Archives/edgar/data/%" PRIu64 "/%s/%s", cik, folder,
+	                       filing->document);
+	return n > 0 && (size_t)n < capacity;
+}
+
 static dd_status on_fred(void* user, const fg_fred_observation* record, dd_error* err)
 {
-	(void)err;
-	pa_alpaca_row* row = research_row(user, record->observation_date,
-	                                  record->has_knowledge_time ? record->knowledge_time : INT64_MIN);
-	if (row != NULL)
+	pa_alpaca_snapshot* out = user;
+	if (!record->has_value)
 	{
-		copy_text(row->item, sizeof row->item, record->series_id);
-		copy_text(row->detail, sizeof row->detail, record->has_value ? record->value_text : dd_string_cstr("Missing"));
+		return DD_OK;
 	}
+	if (out->count == PA_ALPACA_POINTS)
+	{
+		return pa_fail(err, DD_LIMIT, "This series has more observations than the viewer holds.");
+	}
+	out->data.points[out->count++] = (pa_alpaca_point){record->observation_date, record->value};
 	return DD_OK;
 }
 
 static dd_status on_cftc(void* user, const fg_cftc_record* record, dd_error* err)
 {
-	(void)err;
-	pa_alpaca_row* row = research_row(user, record->report_date,
-	                                  record->has_knowledge_time ? record->knowledge_time : INT64_MIN);
-	if (row != NULL)
+	pa_alpaca_snapshot* out = user;
+	const uint32_t needed = FG_CFTC_LEV_MONEY_LONG | FG_CFTC_LEV_MONEY_SHORT;
+	if ((record->present & needed) != needed)
 	{
-		copy_text(row->item, sizeof row->item, record->market);
-		if ((record->present & (FG_CFTC_LEV_MONEY_LONG | FG_CFTC_LEV_MONEY_SHORT)) ==
-		    (FG_CFTC_LEV_MONEY_LONG | FG_CFTC_LEV_MONEY_SHORT))
-		{
-			(void)snprintf(row->detail, sizeof row->detail, "OI %" PRIu64 " | Lev long %" PRIu64 " / short %" PRIu64,
-			               record->open_interest, record->lev_money_long, record->lev_money_short);
-		}
-		else
-		{
-			(void)snprintf(row->detail, sizeof row->detail, "Open interest %" PRIu64, record->open_interest);
-		}
+		return DD_OK;
 	}
+	if (out->count == PA_ALPACA_REPORTS)
+	{
+		return pa_fail(err, DD_LIMIT, "This market has more reports than the viewer holds.");
+	}
+	out->data.reports[out->count++] = (pa_alpaca_report){record->report_date, (double)record->lev_money_long,
+	                                                     (double)record->lev_money_short,
+	                                                     (double)record->open_interest};
 	return DD_OK;
 }
 
-static dd_status on_finra(void* user, const fg_finra_record* record, dd_error* err)
+uint32_t pa_alpaca_year_change(pa_alpaca_point* points, uint32_t count)
 {
-	(void)err;
-	pa_alpaca_row* row = research_row(user, record->month_date,
-	                                  record->has_knowledge_time ? record->knowledge_time : INT64_MIN);
-	if (row != NULL)
+	/* From the newest back, so each year-earlier value is read before it is replaced; kept changes gather at the end. */
+	uint32_t from = count, base = count;
+	for (uint32_t i = count; i-- > 0;)
 	{
-		copy_text(row->item, sizeof row->item, dd_string_cstr("Debit balances (USD millions)"));
-		copy_text(row->detail, sizeof row->detail,
-		          record->has_debit_balances ? record->debit_text : dd_string_cstr("Missing"));
+		const pa_alpaca_point point = points[i];
+		while (base > 0 && points[base - 1].date > point.date - INT64_C(365) * SECONDS_PER_DAY)
+		{
+			--base;
+		}
+		if (base == 0)
+		{
+			break;
+		}
+		const pa_alpaca_point* const old = &points[base - 1];
+		if (old->date >= point.date - INT64_C(366) * SECONDS_PER_DAY && old->value > 0.0)
+		{
+			points[--from] = (pa_alpaca_point){point.date, (point.value / old->value - 1.0) * 100.0};
+		}
 	}
-	return DD_OK;
+	memmove(points, points + from, (count - from) * sizeof *points);
+	return count - from;
+}
+
+static bool snapshot_valid(const pa_alpaca_snapshot* data, const pa_alpaca_query* query);
+
+/* libfindata keeps a provider's words and the request out of an error; say what the status means here instead. */
+static dd_status research_failed(const fg_client* client, const pa_alpaca_query* query, dd_status status, dd_error* err)
+{
+	const char* const source = query->mode == PA_ALPACA_FILINGS   ? "SEC"
+	                           : query->mode == PA_ALPACA_ECONOMY ? "FRED"
+	                                                              : "The CFTC";
+	const int32_t http = fg_client_http_status(client);
+	char message[200];
+	if (status == DD_REFUSED && http == 429)
+	{
+		(void)snprintf(message, sizeof message, "%s is limiting requests. Wait a minute, then retry.", source);
+	}
+	else if (status == DD_REFUSED && http == 403 && query->mode == PA_ALPACA_FILINGS)
+	{
+		(void)snprintf(message, sizeof message, "SEC refused the request. Check the name and contact email.");
+	}
+	else if (status == DD_REFUSED && http == 400 && query->mode == PA_ALPACA_ECONOMY)
+	{
+		(void)snprintf(message, sizeof message,
+		               "FRED has no series \"%.40s\", or it refused the API key. Check the ID on fred.stlouisfed.org.",
+		               query->input);
+	}
+	else if (status == DD_REFUSED)
+	{
+		(void)snprintf(message, sizeof message, "%s answered HTTP %" PRId32 ". Try again later.", source, http);
+	}
+	else if (status == DD_IO)
+	{
+		(void)snprintf(message, sizeof message, "Could not reach %s. Check the network connection.",
+		               query->mode == PA_ALPACA_POSITIONING ? "the CFTC" : source);
+	}
+	else if (status == DD_NOT_FOUND && query->mode == PA_ALPACA_FILINGS)
+	{
+		(void)snprintf(message, sizeof message,
+		               "SEC lists no company with the ticker %.40s. Many funds have none; a CIK number works too.",
+		               query->input);
+	}
+	else
+	{
+		return status;
+	}
+	return pa_fail(err, status, message);
+}
+
+static dd_status read_filings(fg_client* client, const pa_alpaca_query* query, dd_arena* arena, pa_alpaca_snapshot* out,
+                              dd_error* err)
+{
+	static const dd_string reports[] = {DD_STR("10-K"),   DD_STR("10-K/A"), DD_STR("10-KT"),
+	                                    DD_STR("10-Q"),   DD_STR("10-Q/A"), DD_STR("20-F"),
+	                                    DD_STR("20-F/A"), DD_STR("40-F"),   DD_STR("40-F/A")};
+	static const dd_string news[] = {DD_STR("8-K"), DD_STR("8-K/A"), DD_STR("6-K"), DD_STR("6-K/A")};
+	static const dd_string insiders[] = {DD_STR("3"),   DD_STR("3/A"), DD_STR("4"),
+	                                     DD_STR("4/A"), DD_STR("5"),   DD_STR("5/A")};
+	fg_sec_filings_options options = {.forms = reports, .recent_only = true};
+	switch (query->forms)
+	{
+	case PA_ALPACA_ALL_FORMS: break;
+	case PA_ALPACA_REPORTS_ONLY: options.form_count = sizeof reports / sizeof reports[0]; break;
+	case PA_ALPACA_NEWS_ONLY:
+		options.forms = news;
+		options.form_count = sizeof news / sizeof news[0];
+		break;
+	case PA_ALPACA_INSIDERS_ONLY:
+		options.forms = insiders;
+		options.form_count = sizeof insiders / sizeof insiders[0];
+		break;
+	}
+	const dd_string input = dd_string_cstr(query->input);
+	int64_t parsed = 0;
+	dd_status status = DD_OK;
+	if (pa_parse_i64(input, &parsed) && parsed > 0)
+	{
+		out->cik = (uint64_t)parsed;
+	}
+	else
+	{
+		dd_arena ticker_data;
+		dd_arena_init_growable(&ticker_data, arena->alloc, 0);
+		fg_json* tickers = NULL;
+		status = fg_sec_tickers(client, &ticker_data, arena, &tickers, err);
+		if (status == DD_OK)
+		{
+			status = fg_sec_ticker_cik(tickers, input, &out->cik, err);
+		}
+		dd_arena_free(&ticker_data);
+	}
+	return status == DD_OK ? fg_sec_filings(client, out->cik, &options, arena, on_filing, out, err) : status;
 }
 
 dd_status pa_alpaca_read_research(fg_client* client, dd_string fred_key, const pa_alpaca_query* query, int64_t now,
                                   dd_arena* arena, pa_alpaca_snapshot* out, dd_error* err)
 {
 	snapshot_init(out, query, now);
-	const dd_string input = dd_string_cstr(query->input);
 	const dd_arena_mark mark = dd_arena_save(arena);
 	dd_status status = DD_OK;
 	switch (query->mode)
 	{
-	case PA_ALPACA_SEC:
+	case PA_ALPACA_FILINGS: status = read_filings(client, query, arena, out, err); break;
+	case PA_ALPACA_ECONOMY:
 	{
-		uint64_t cik = 0;
-		int64_t parsed = 0;
-		if (pa_parse_i64(input, &parsed) && parsed > 0)
-		{
-			cik = (uint64_t)parsed;
-		}
-		else
-		{
-			dd_arena ticker_data;
-			dd_arena_init_growable(&ticker_data, arena->alloc, 0);
-			fg_json* tickers = NULL;
-			status = fg_sec_tickers(client, &ticker_data, arena, &tickers, err);
-			if (status == DD_OK)
-			{
-				status = fg_sec_ticker_cik(tickers, input, &cik, err);
-			}
-			dd_arena_free(&ticker_data);
-		}
-		if (status == DD_OK)
-		{
-			const dd_string all_forms = DD_STR("");
-			const fg_sec_filings_options options = {.forms = &all_forms, .recent_only = true};
-			status = fg_sec_filings(client, cik, &options, arena, on_filing, out, err);
-		}
-		break;
-	}
-	case PA_ALPACA_FRED:
-	{
-		if (fred_key.len == 0)
-		{
-			return pa_fail(err, DD_NOT_FOUND, "Set FRED_API_KEY in .env to fetch first-release observations.");
-		}
 		char start[FG_S_TIME_TEXT];
 		status = fg_s_format_time(now - INT64_C(3660) * SECONDS_PER_DAY,
 		                          dd_slice_u8_make((uint8_t*)start, sizeof start), true, err);
 		if (status == DD_OK)
 		{
-			const fg_fred_options options = {.series_id = input,
+			const fg_fred_options options = {.series_id = dd_string_cstr(query->input),
 			                                 .api_key = fred_key,
 			                                 .observation_start = dd_string_cstr(start),
-			                                 .vintage = FG_FRED_FIRST_RELEASE};
+			                                 .vintage = FG_FRED_LATEST};
 			status = fg_fred_observations(client, &options, arena, on_fred, out, err);
 		}
 		break;
 	}
-	case PA_ALPACA_CFTC:
-	case PA_ALPACA_FINRA:
+	case PA_ALPACA_POSITIONING:
 	{
-		const bool cftc = query->mode == PA_ALPACA_CFTC;
-		const bool tsv = input.len >= 4 && fg_ascii_iequal(dd_string_make(input.p + input.len - 4, 4), ".tsv");
-		const fg_positioning_options options = {.delimiter = tsv ? FG_DELIMITER_TAB : FG_DELIMITER_COMMA};
-		dd_string text;
-		status = fg_os_read_file(input, 32 * 1024 * 1024, arena, &text, err);
-		if (status == DD_OK)
+		/* Newest first, so a history longer than the limit loses its oldest reports. The code, not the market's name,
+		   picks the contract: the names change over the years. */
+		char url[640];
+		const int n =
+			snprintf(url, sizeof url,
+		             "https://publicreporting.cftc.gov/resource/gpe5-46if.csv?$select=market_and_exchange_names,"
+		             "report_date_as_yyyy_mm_dd,open_interest_all,dealer_positions_long_all,dealer_positions_short_all,"
+		             "asset_mgr_positions_long,asset_mgr_positions_short,lev_money_positions_long,"
+		             "lev_money_positions_short&$where=cftc_contract_market_code=%%27%.16s%%27"
+		             "&$order=report_date_as_yyyy_mm_dd%%20DESC&$limit=%d",
+		             query->input, PA_ALPACA_REPORTS);
+		if (n < 0 || (size_t)n >= sizeof url)
 		{
-			status = cftc ? fg_cftc_parse(text, &options, arena, on_cftc, out, err)
-			              : fg_finra_parse(text, &options, arena, on_finra, out, err);
+			return pa_fail(err, DD_LIMIT, "Cannot build the CFTC query.");
+		}
+		const fg_positioning_options options = {.delimiter = FG_DELIMITER_COMMA};
+		status = fg_cftc_fetch(client, dd_string_cstr(url), &options, arena, on_cftc, out, err);
+		for (uint32_t i = 0; i < out->count / 2; ++i)
+		{
+			const pa_alpaca_report swap = out->data.reports[i];
+			out->data.reports[i] = out->data.reports[out->count - i - 1];
+			out->data.reports[out->count - i - 1] = swap;
 		}
 		break;
 	}
 	case PA_ALPACA_MARKET:
-	case PA_ALPACA_ACCOUNT: status = pa_fail(err, DD_INVALID_ARGUMENT, "This is not a research query."); break;
+	case PA_ALPACA_ACCOUNT: return pa_fail(err, DD_INVALID_ARGUMENT, "This is not a research query.");
 	}
 	dd_arena_restore(arena, mark);
-	if (status == DD_OK && out->count == 0)
+	if (status != DD_OK)
 	{
-		return pa_fail(err, DD_NOT_FOUND, "No observations for this query.");
+		return research_failed(client, query, status, err);
 	}
-	return status;
+	if (out->count == 0)
+	{
+		return pa_fail(err, DD_NOT_FOUND,
+		               query->mode == PA_ALPACA_FILINGS ? "No recent filings of this kind."
+		                                                : "No data for this choice.");
+	}
+	return snapshot_valid(out, query) ? DD_OK : pa_fail(err, DD_MALFORMED, "The source's data failed validation.");
 }
 
 static uint64_t cache_key(const pa_alpaca_query* query)
 {
 	uint64_t hash = UINT64_C(14695981039346656037) ^ (uint64_t)query->mode;
 	hash = hash * UINT64_C(1099511628211) ^ (uint64_t)query->frame;
+	hash = hash * UINT64_C(1099511628211) ^ (uint64_t)query->forms;
 	for (size_t i = 0; query->input[i] != 0; ++i)
 	{
 		hash = (hash ^ (uint8_t)query->input[i]) * UINT64_C(1099511628211);
@@ -853,42 +1074,57 @@ static uint64_t cache_key(const pa_alpaca_query* query)
 
 static bool snapshot_valid(const pa_alpaca_snapshot* data, const pa_alpaca_query* query)
 {
-	if (data->version != SNAPSHOT_VERSION || data->fetched <= 0 || data->query.mode != query->mode ||
-	    data->query.frame != query->frame || memchr(data->query.input, 0, sizeof data->query.input) == NULL ||
-	    strcmp(data->query.input, query->input) != 0 || data->count == 0 || query->mode == PA_ALPACA_ACCOUNT)
+	if (data->version != SNAPSHOT_VERSION || data->fetched <= 0 ||
+	    memchr(data->query.input, 0, sizeof data->query.input) == NULL || !pa_alpaca_query_same(&data->query, query) ||
+	    data->count == 0)
 	{
 		return false;
 	}
-	if (query->mode == PA_ALPACA_MARKET)
+	static const uint32_t limits[] = {PA_ALPACA_CANDLES, PA_ALPACA_ROWS, PA_ALPACA_POINTS, PA_ALPACA_REPORTS};
+	if ((uint32_t)query->mode >= sizeof limits / sizeof limits[0] || data->count > limits[query->mode])
 	{
-		if (data->count > PA_ALPACA_CANDLES)
+		return false;
+	}
+	for (uint32_t i = 0; i < data->count; ++i)
+	{
+		bool ok = false;
+		switch (query->mode)
 		{
-			return false;
-		}
-		for (uint32_t i = 0; i < data->count; ++i)
+		case PA_ALPACA_MARKET:
 		{
 			const pa_alpaca_candle* row = &data->data.candles[i];
-			if (!candle_valid(row) || (i < 19 ? !isnan(row->sma20) : !isfinite(row->sma20)) ||
-			    (i > 0 && row->time <= data->data.candles[i - 1].time))
-			{
-				return false;
-			}
+			ok = candle_valid(row) && (i < 19 ? isnan(row->sma20) : isfinite(row->sma20)) &&
+			     (i == 0 || row->time > data->data.candles[i - 1].time);
+			break;
 		}
-	}
-	else
-	{
-		if (data->count > PA_ALPACA_ROWS)
+		case PA_ALPACA_FILINGS:
+		{
+			const pa_alpaca_filing* row = &data->data.filings[i];
+			ok = memchr(row->form, 0, sizeof row->form) != NULL && memchr(row->name, 0, sizeof row->name) != NULL &&
+			     memchr(row->accession, 0, sizeof row->accession) != NULL &&
+			     memchr(row->document, 0, sizeof row->document) != NULL &&
+			     fg_utf8_valid(dd_string_cstr(row->form), true) && fg_utf8_valid(dd_string_cstr(row->name), true) &&
+			     (i == 0 || row->date <= data->data.filings[i - 1].date);
+			break;
+		}
+		case PA_ALPACA_ECONOMY:
+		{
+			const pa_alpaca_point* row = &data->data.points[i];
+			ok = isfinite(row->value) && (i == 0 || row->date > data->data.points[i - 1].date);
+			break;
+		}
+		case PA_ALPACA_POSITIONING:
+		{
+			const pa_alpaca_report* row = &data->data.reports[i];
+			ok = isfinite(row->bought) && isfinite(row->sold) && isfinite(row->open_interest) &&
+			     (i == 0 || row->date > data->data.reports[i - 1].date);
+			break;
+		}
+		case PA_ALPACA_ACCOUNT: break;
+		}
+		if (!ok)
 		{
 			return false;
-		}
-		for (uint32_t i = 0; i < data->count; ++i)
-		{
-			const pa_alpaca_row* row = &data->data.rows[i];
-			if (memchr(row->item, 0, sizeof row->item) == NULL || memchr(row->detail, 0, sizeof row->detail) == NULL ||
-			    !fg_utf8_valid(dd_string_cstr(row->item), true) || !fg_utf8_valid(dd_string_cstr(row->detail), true))
-			{
-				return false;
-			}
 		}
 	}
 	return true;

@@ -17,12 +17,67 @@ round trips; slippage is charged a side, on top of the cost.
   Funding takes about 8% of the ETH net.
 - The crossover rule breaks even at 19.4 bps on ETH and 11.8 on BTC, but its gains rest on a few years: it loses 2023
   and 2025 on ETH, and 2024 and 2025 on BTC.
-- The DQN loses to turnover. On libnncpu's mlp its ensemble nets -7.12 from a gross of -0.65, between its controls.
+- The DQN has no signal to pay its turnover with. On ETHUSDT its ensemble nets -4.06 from a gross of -1.10, and it
+  loses more than changing position at random, which nets -1.92.
+- A larger Huber threshold does not rescue the DQN. It loses less, by trading less, but on 74 unseen days it loses
+  before costs on both ETH and BTC, and loses more than random.
 - Fill timing decides a result. A saved DQN on BE makes +33.18% filled at the decision bar's close and +1.33% at the
   next bar's open, which is why `fit` defaults to the next open.
 - Volatility and activity are seasonal; direction is not. The hour and the weekday predict how far a price moves, not
   which way.
 - Every Python study's validation chooses flat. Overnight continuation on BE is a candidate, not an edge.
+
+## What was tried
+
+Only the rows marked reinforcement learning learn by trial: an agent acts in a replayed market and learns from its
+own rewards. Fitted Q-iteration learns values too, but from data in which every action's outcome is known, so it does
+not explore. The rest are forecasts, regressions, rules and statistics.
+
+| Experiment | Kind | Market | Result | Status |
+| --- | --- | --- | --- | --- |
+| [DQN walk](#the-dqn) | Reinforcement learning | ETHUSDT 15m, 10 folds, 3 seeds | Ensemble -4.06 at 5 bps; does not beat its controls | Reproduces |
+| [Tabular Q walk](#the-dqn) | Reinforcement learning | The same | Ensemble -2.45; does not beat its controls | Reproduces |
+| [DQN, larger Huber threshold](#a-larger-huber-threshold) | Reinforcement learning | ETHUSDT and BTCUSDT 15m, 74 unseen days | Fails its test: -0.54 on ETH and -0.50 on BTC, below random on both | Reproduces |
+| [Saved DQN](#a-saved-policy-on-be) | Reinforcement learning | BE 1m and ETHUSDT 1m, one split, 1 seed | BE +0.93%, six trades, below always short; ETH is always short | Recorded; not re-run |
+| [Binary64 DQN, switching margin, discount](#a-binary64-network) | Reinforcement learning | ETHUSDT | Gross signal, lost to turnover at every setting | Earlier revision; cannot be re-run |
+| [DQN on 1m and 5m bars](#recording-protocol) | Reinforcement learning | ETHUSDT | Best of three base seeds +0.355; the others +0.12 and -0.86 | Earlier revision |
+| [Five-day DQN](#a-binary64-network) | Reinforcement learning | ETHUSDT 10s, 7 folds, 5 seeds | Ensemble -0.09; no better than its shuffled control | Earlier revision |
+| [equity_rl.py](#python-studies) | Fitted Q-iteration | BE 5m with ETH, 3 seeds | Validation chooses flat | Script; needs its data |
+| [equity_risk_manager.py](#python-studies) | Forecast bands, then fitted Q-iteration | BE 5m with ETH, 3 seeds | Validation chooses flat | Script; needs its data |
+| [be_price_action.py](#python-studies) | Supervised forecast | BE 1m | Flat; no model beats a zero forecast | Script; needs its data |
+| [equity_context.py](#python-studies) | Supervised forecast | BE and five others, 5m | Flat; no model beats a zero forecast | Script; needs its data |
+| [equity_events.py](#python-studies) | Event rules and forecasts | BE 5m | Fading fails; overnight continuation is a candidate | Script; needs its data |
+| [qqq_option_agent.py](#python-studies) | Staged regression | QQQ weekly options | No learned policy trades; always entering loses | Script; needs its data |
+| [Breakout and crossover](#the-breakout-rule-and-costs) | Fixed rules | ETHUSDT and BTCUSDT 15m | Breakout fails on BTC; crossover's gains rest on a few years | Reproduces, but for slippage and funding |
+| [Patterns](#patterns), [bar width](#bar-width) | Statistics | ETHUSDT and BTCUSDT | Volatility is seasonal, direction is not | Recorded; not re-run |
+
+*Reproduces* means that this revision, given the archives and options in this document, prints the numbers here.
+
+## What the evidence can bear
+
+These limits apply to every table below. Most of them flatter a strategy, so they weaken a claim of an edge more than
+a finding that there is none.
+
+- **A pooled choice looks ahead.** No validation bar is ever a test bar. But one setting chosen on validation pooled
+  over every fold is chosen partly on data later than the early tests, so only a period after all of the validation
+  tests the choice cleanly. The switching margin of the [binary64 network](#a-binary64-network) is weaker still: its
+  validation windows lay mostly on other folds' tests.
+- **The test periods are not blind.** The same 2021 to 2026 crypto windows and the same 2026 BE prices serve several
+  studies, and the symbols were chosen knowing how they had moved. Only a new period can confirm a result: for ETHUSDT
+  and BTCUSDT, bars after 2026-12-29, since the studies here draw on the earlier ones.
+- **The shuffled control is evaluation only.** It scores the policy trained on real returns against shuffled ones; it
+  does not retrain on noise. There is one shuffle a seed, so its value is itself noisy: the DQN's three grosses are
+  -2.42, +0.53 and +1.35 where a perfect null would give about zero.
+- **The cost curve is evaluation only.** A learner trains at the main cost, and its decisions are repriced at the
+  others. An agent trained at 1 bps may trade differently.
+- **Folds are not independent trials.** A learner keeps its weights from one fold to the next, and training windows
+  overlap. Three seeds measure how far the initial weights matter, not how far the market does.
+- **One seed is an anecdote.** The saved policies are seed 7 alone, and trade six times and once.
+- **The DQN's loss is close to linear.** Rewards are scaled to basis points and the Huber loss turns linear at an
+  error of 1, where the median 15m move is 16, so the network fits something nearer a median than a mean. Thresholds
+  of [16 and 100](#a-larger-huber-threshold) lose too. These results reject the DQNs tried, not every DQN.
+- **Shorts are approximate.** A short earns minus the log return in the C program and in the three supervised studies
+  of equities, which understates its loss on a large rise. The Q-iteration studies account in wealth.
 
 ## Recording protocol
 
@@ -60,6 +115,7 @@ None of them licenses searching the same test windows again.
 | --- | --- | --- |
 | ETHUSDT and BTCUSDT, Binance USD-M 1m klines, 2020-01-01 to 2026-07-31 | 2,404 days, 3,461,760 bars a symbol | [Patterns](#patterns), [Bar width](#bar-width) |
 | The same, 2020-01-01 to 2026-10-15 | 3,571,200 rows a symbol | [The breakout rule](#the-breakout-rule-and-costs), [the DQN](#the-dqn) |
+| The same, 2020-05-27 to 2026-12-29 | 3,467,520 rows a symbol | [The Huber threshold](#a-larger-huber-threshold) |
 | ETHUSDT USD-M trades, 2024-07-22 to 2024-07-26, what `cli download` fetches by default | 19,405,116 trades | [The five-day reference](#a-binary64-network) |
 | BE, Alpaca SIP 1m, 2026-01-02 to 2026-12-18, extended hours included | 174,434 bars | [A saved policy on BE](#a-saved-policy-on-be) |
 | BE, AAPL, MSFT, NVDA, AMD and QQQ, Alpaca SIP 5m, split-adjusted | 1,540,597 bars | [Python studies](#python-studies) |
@@ -67,7 +123,8 @@ None of them licenses searching the same test windows again.
 Klines carry the trade count and taker-buy volume that the `binance-v1` profile reads. The second sample is checked
 against Binance's SHA-256 sidecars and has no duplicate, missing or inconsistent row. Its data hashes are
 `02d7e4649d813ad0` (ETH 1m), `9751a7b95bc4e0c5` (BTC 1m), `fbae11e44c3be301` (ETH 15m) and `5dd063aa58caf408`
-(BTC 15m), and both 15m files pass the audit's eight probes.
+(BTC 15m). The third's are `0224e43e59ddf174` (ETH 15m) and `194eb1fb396f563f` (BTC 15m). All four 15m files pass the
+audit's eight probes.
 
 Klines stand in for trades because they agree with them. Over the 132,480 bars of one quarter, time, OHLC and the
 filled flag are bit-identical; base, quote and buy volume differ by a median relative 3e-15, and materially on 4, 38
@@ -146,18 +203,20 @@ bars against a need of 4. The widths and the threshold are chosen from these res
 ## The breakout rule and costs
 
 The rule is long above the previous completed session's high, and flat otherwise. It is measured on 15m bars with
-windows fixed before any score: `--train 35040 --valid 8640 --gap 960 --test 8640`, seed 1, 5 bps and no slippage,
-which gives 22 folds testing 2021-05-08 to 2026-10-09. They overlap the sample in which the rule is found, so this is a
-re-measurement, not independent evidence; only 2026-08-01 onward is unseen.
+windows fixed before any score: `--train 35040 --valid 0 --gap 10560 --test 8640`, seed 1, 5 bps and no slippage. A
+fixed rule chooses nothing, so it has no validation window, and its 22 folds test every bar from 2021-05-08 to
+2026-10-09. They overlap the sample in which the rule is found, so this is a re-measurement, not independent evidence;
+only 2026-08-01 onward is unseen.
 
 | At 5 bps | ETH net | Sharpe | Max DD | Break-even | BTC net | Sharpe | Max DD | Break-even |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Long | -0.37 | -0.09 | 1.69 | - | +0.33 | 0.11 | 1.48 | 155.0 |
 | Breakout | +0.70 | 0.46 | 0.35 | 8.6 | -0.50 | -0.41 | 0.77 | 2.6 |
 | Breakout, shuffled | -1.52 | -0.89 | 1.70 | - | -0.66 | -0.52 | 1.10 | 1.9 |
-| Breakout, rotated | -0.79 | -0.49 | 1.17 | 0.9 | -0.90 | -0.75 | 1.04 | 0.7 |
+| Breakout, rotated | -0.71 | -0.47 | 1.01 | 1.3 | -0.78 | -0.69 | 0.89 | 1.3 |
 | Crossover | +2.94 | 0.74 | 0.74 | 19.4 | +1.41 | 0.47 | 0.72 | 11.8 |
-| Crossover, rotated | -1.02 | -0.26 | 2.06 | - | -0.86 | -0.28 | 2.22 | 0.9 |
+| Crossover, shuffled | +0.20 | 0.05 | 2.96 | 6.0 | +0.27 | 0.08 | 2.44 | 6.3 |
+| Crossover, rotated | -1.03 | -0.26 | 2.42 | - | -0.73 | -0.24 | 1.50 | 1.5 |
 
 On BTC the rule's timing beats both controls, but its gross covers only 2.6 bps. Net is linear in cost:
 
@@ -172,18 +231,19 @@ The breakout rule by year, with the market's log return and a rotated control in
 
 | Year | ETH market | ETH net | Rotated | Break-even | BTC market | BTC net | Rotated | Break-even |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2021 | +0.04 | +0.385 | -0.326 | 20.6 | -0.23 | -0.047 | -0.135 | 3.3 |
-| 2022 | -1.13 | +0.065 | -0.381 | 7.1 | -1.03 | -0.429 | -0.430 | - |
-| 2023 | +0.65 | +0.048 | +0.010 | 6.5 | +0.95 | +0.217 | +0.020 | 11.7 |
-| 2024 | +0.38 | +0.094 | -0.259 | 7.2 | +0.79 | +0.118 | -0.069 | 8.2 |
-| 2025 | -0.12 | +0.047 | -0.040 | 6.3 | -0.07 | -0.218 | -0.264 | - |
-| 2026 | -0.18 | +0.058 | -0.073 | 7.2 | -0.07 | -0.139 | -0.155 | 0.9 |
+| 2021 | +0.04 | +0.385 | -0.303 | 20.6 | -0.23 | -0.047 | -0.135 | 3.3 |
+| 2022 | -1.13 | +0.065 | -0.322 | 7.1 | -1.03 | -0.429 | -0.245 | - |
+| 2023 | +0.65 | +0.048 | +0.030 | 6.5 | +0.95 | +0.217 | +0.001 | 11.7 |
+| 2024 | +0.38 | +0.094 | -0.218 | 7.2 | +0.79 | +0.118 | -0.162 | 8.2 |
+| 2025 | -0.12 | +0.047 | -0.060 | 6.3 | -0.07 | -0.218 | -0.284 | - |
+| 2026 | -0.18 | +0.058 | -0.088 | 7.2 | -0.07 | -0.139 | -0.152 | 0.9 |
 
 2021, a partial year, carries 55% of the ETH net. From 2022 the ETH rule nets a little every year and beats its
 rotated control, with 6 to 7 bps of headroom. Crossover is lumpy: it loses 2023 and 2025 on ETH, and 2024 and 2025 on
 BTC.
 
-An ETH walk with other windows prices the cost model's remaining terms, each against its rotated control:
+An ETH walk with other windows, recorded by an earlier revision whose rotated control differs slightly, prices the
+cost model's remaining terms:
 
 | Cost model | Breakout | Rotated |
 | --- | ---: | ---: |
@@ -209,36 +269,110 @@ basis point of slippage and overturns no verdict. The environment does not model
 fetches the rates.
 
 On the 69 unseen days from 2026-08-01, ETH and BTC breakout net +0.088 and +0.118, and crossover +0.179 and +0.140,
-while buy and hold makes +0.289 and +0.266. With no control in a period that short, this is consistent with an edge,
-not evidence of one.
+while buy and hold makes +0.289 and +0.266. On the [74 days after them](#a-larger-huber-threshold), when buy and hold
+loses 0.438 and 0.519, breakout loses 0.283 and 0.165 while crossover makes +0.181 and +0.153. Periods this short
+neither confirm nor reject a rule, but the breakout's gain did not continue.
 
 The ETH breakout result reproduces and is thin; on BTC the rule does not pay. Nothing here justifies tuning the rule,
 its threshold or the windows on these tables.
 
 ## The DQN
 
-The learners in this section, including the binary64 network below and the five-day reference, were trained on Binance bars
-before the training reward charged the episode-end liquidation. Their evaluation was charged it, so their policies were
-trained on a reward that did not match the log. Runs recorded now carry `reward_costs=entry-switch-and-terminal`, and
-`verify` refuses the earlier ones; the numbers below are those earlier runs and are not reproduced by this revision.
+On libnncpu's mlp (`cmlp-f32-scalar-he-splitmix64-v1`), with the breakout rule's ETHUSDT 15m data: `--train 35040
+--valid 8640 --gap 960 --test 8640`, hidden 64,64, two epochs, 3,600-bar episodes, three seeds from base seed 1, 5 bps
+and no slippage. The tabular learner takes the same windows, epochs, episodes and seeds. No validation window overlaps
+a test, so there are 10 folds, testing 90 days in every 200 from 2021-05-08 to 2026-07-11. The rules below are scored
+on those same tests, so their figures differ from those of the section above.
 
-On libnncpu's mlp (`cmlp-f32-scalar-he-splitmix64-v1`), with the breakout rule's ETHUSDT 15m data and windows and
-parameters fixed before scoring (hidden 64,64, two epochs, 3,600-bar episodes, three seeds, 5 bps):
+| Variant | Net | Gross | Sharpe | Max DD | Turnover |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DQN ensemble | -4.06 | -1.10 | -2.10 | 4.35 | 0.137 |
+| Shuffled ensemble | -4.02 | -1.05 | -2.19 | 4.18 | 0.137 |
+| Rotated | -2.97 | +0.00 | -1.61 | 4.34 | 0.137 |
+| Tabular Q ensemble | -2.45 | -0.12 | -2.53 | 2.83 | 0.108 |
+| Shuffled ensemble | -2.74 | -0.42 | -3.86 | 2.76 | 0.108 |
+| Rotated | -1.95 | +0.37 | -3.24 | 1.98 | 0.108 |
+| Random | -1.92 | -1.52 | -1.15 | 2.10 | 0.019 |
+| Long | -0.43 | -0.42 | -0.21 | 1.46 | 0.000 |
+| Breakout | +0.35 | +0.79 | 0.48 | 0.32 | 0.020 |
+| Crossover | +1.88 | +2.34 | 0.94 | 0.43 | 0.021 |
 
-| Variant | Net | Sharpe | Max DD | Turnover |
+| Seed | DQN net | DQN gross | Shuffled gross | Tabular Q net | Tabular Q gross | Shuffled gross |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | -3.53 | -0.75 | -2.42 | -5.06 | +0.58 | +0.15 |
+| 7920 | -4.23 | -1.03 | +0.53 | -4.88 | -0.11 | +0.29 |
+| 15839 | -5.20 | -1.86 | +1.35 | -4.91 | -0.65 | +0.04 |
+
+Every DQN seed loses before costs, and the ensemble's gross is below both of its controls: there is no signal for the
+costs to consume. Validation agrees, at -2.79. The tabular ensemble also loses before costs, and its gross lies
+between its two controls. To repeat the DQN walk, with the archives of 2020-01-01 to 2026-10-15 in `<eth-1m>`:
+
+```powershell
+.\dd.ps1 train bars --in <eth-1m> --out eth-15m.bin --interval 15m --symbol ETHUSDT
+.\dd.ps1 train walk --bars eth-15m.bin --agent dqn --train 35040 --valid 8640 --gap 960 --test 8640 `
+    --hidden 64,64 --epochs 2 --episode 3600 --seeds 3 --seed 1 --cost-bps 5 --out runs
+```
+
+### A larger Huber threshold
+
+This plan was recorded before any of its windows was scored:
+
+- **Hypothesis**: rewards are in basis points and the default Huber loss turns linear at an error of 1, where the
+  median 15m move is 16, so the network fits something near a median. A larger threshold (`--huber-delta`) fits
+  something nearer a mean, and may find a gross signal that the default misses.
+- **Fixed**: ETHUSDT 15m from Binance USD-M 1m klines, `binance-v1` features, hidden 64,64, two epochs, 3,600-bar
+  episodes, three seeds from base seed 1, 5 bps, no slippage, `--train 35040 --valid 8640 --gap 960`.
+- **Choice**: thresholds of 1, 16 and 100 on the bars of 2020-01-01 to 2026-10-15, `--test 8640`. The candidate is
+  whichever of 16 and 100 has the higher pooled validation net of the ensemble at 5 bps; 1 is the control. The test
+  tables of these walks decide nothing.
+- **Unseen period**: 74 days, 7,104 bars, from 2026-10-16 03:00 UTC. The candidate and the control are each walked
+  once with `--test 7104` over bars that start on 2020-05-27, so that the last fold's test is that period and its
+  learner has carried its weights through the folds before, as in the choice. Only the last fold counts.
+- **Judgement**: the hypothesis passes if the candidate's ensemble nets more than zero, more than the control and more
+  than `random` in the unseen fold. A secondary question is whether its gross is above zero. The same thresholds on
+  BTCUSDT over the same dates are a replication, and choose nothing.
+- **Power**: a position held for 74 days of 15m bars earns noise with a deviation of roughly 0.25. A pass would be
+  consistent with an edge, not evidence of one; a failure rejects this change.
+
+Validation chooses 100:
+
+| Threshold | Validation net | Test net | Test gross | Shuffled gross | Rotated gross | Turnover |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | -2.79 | -4.06 | -1.10 | -1.05 | +0.00 | 0.137 |
+| 16 | -3.26 | -3.69 | -0.69 | -1.56 | +0.67 | 0.139 |
+| 100 | -1.35 | -1.35 | +0.41 | -0.30 | -0.25 | 0.081 |
+
+On the unseen 74 days, at 5 bps:
+
+| Variant | ETH net | ETH gross | BTC net | BTC gross |
 | --- | ---: | ---: | ---: | ---: |
-| DQN seeds | -5.54 / -7.72 / -7.86 | -1.48 to -2.14 | | 0.138, median |
-| DQN ensemble | -7.12 | -1.90 | 7.51 | 0.136 |
-| Shuffled ensemble | -7.39 | -1.86 | 7.85 | 0.136 |
-| Rotated | -6.85 | -1.87 | 8.04 | 0.136 |
-| Tabular Q ensemble | -2.34 | -1.69 | 2.77 | 0.058 |
-| Breakout | +0.70 | 0.46 | 0.35 | 0.020 |
+| DQN, threshold 100 | -0.544 | -0.359 | -0.497 | -0.364 |
+| DQN, threshold 1 | -0.848 | -0.635 | -0.821 | -0.707 |
+| Random | -0.173 | -0.132 | -0.184 | -0.142 |
+| Long | -0.438 | -0.437 | -0.519 | -0.519 |
+| Breakout | -0.283 | -0.239 | -0.165 | -0.120 |
+| Crossover | +0.181 | +0.220 | +0.153 | +0.195 |
 
-The ensemble's gross is -0.65, between its controls; the seeds' grosses are +1.46, -1.14 and -0.81 against their
-shuffled controls' -1.65, +3.18 and +2.91. Validation gives the same verdict, -6.37, so it indicates no parameter
-choice. There is no gross signal to lose.
+**The hypothesis fails.** The candidate beats the control but not zero, and not random, on either symbol, and it loses
+before costs. All three of its seeds lose before costs on both. The gross of +0.41 that the earlier tests show is not
+there. A larger threshold makes the agent trade less and so lose less; it does not find a signal. The period is now
+seen, and cannot judge another change. Its gross is about one and a half deviations of noise below zero, so it does not
+show an agent that is reliably wrong, either.
+
+To repeat the unseen score, with the archives of 2020-05-27 to 2026-12-29 in `<eth-1m-late>`, read fold 10 of
+`metrics.csv` after:
+
+```powershell
+.\dd.ps1 train bars --in <eth-1m-late> --out eth-late.bin --interval 15m --symbol ETHUSDT
+.\dd.ps1 train walk --bars eth-late.bin --agent dqn --huber-delta 100 --train 35040 --valid 8640 --gap 960 `
+    --test 7104 --hidden 64,64 --epochs 2 --episode 3600 --seeds 3 --seed 1 --cost-bps 5 --out runs
+```
 
 ### A binary64 network
+
+The results in this section come from an earlier revision and are not reproduced by this one. Their learners trained
+on a reward that left out the liquidation at an episode's end, which their evaluation charged. Runs now record
+`reward_costs=entry-switch-and-terminal`, and `verify` refuses those without it.
 
 A binary64 DQN, whose SPQN checkpoints this build refuses, finds gross signal and loses it to turnover. Its seeds'
 grosses against their shuffled controls:

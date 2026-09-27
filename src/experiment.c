@@ -68,6 +68,11 @@ dd_status pa_make_folds(const pa_experiment_config* config, int32_t first_bar, i
 	*count = 0;
 	size_t cap = 0;
 	int64_t start = first_bar;
+	/* A validation window chooses the settings, so it must hold no bar any fold is tested on: the next one starts a gap
+	   after this fold's test ends. Without validation the test windows follow each other directly. */
+	const int64_t step = config->valid_bars > 0
+	                         ? (int64_t)config->valid_bars + config->gap_bars + config->test_bars + config->gap_bars
+	                         : config->test_bars;
 	for (;;)
 	{
 		pa_fold f;
@@ -102,7 +107,7 @@ dd_status pa_make_folds(const pa_experiment_config* config, int32_t first_bar, i
 		*folds = (pa_fold*)p;
 		(*folds)[*count] = f;
 		*count += 1;
-		start += config->test_bars;
+		start += step;
 	}
 	/* Shrunk to the count, so the caller frees what it knows. */
 	if (*count != 0 && cap != *count)
@@ -946,7 +951,7 @@ static void pa_write_manifest_entries(pa_experiment* x)
 
 	pa_manifest_set(m, "agent", config->agent);
 	pa_manifest_set(m, "experiment_scalar", "binary64");
-	pa_manifest_set(m, "evaluation_contract", "fold-trades-matched-random-v2");
+	pa_manifest_set(m, "evaluation_contract", "disjoint-validation-matched-random-v3");
 	pa_manifest_set(m, "bar_format", pa_bar_format_name(series));
 	pa_manifest_set(m, "prediction", "short-flat-long");
 	pa_manifest_set(m, "feature_profile", x->features.profile);
@@ -1014,6 +1019,7 @@ static void pa_write_manifest_entries(pa_experiment* x)
 	pa_manifest_set_i64(m, "batch", config->dqn.batch_size);
 	pa_manifest_set_i64(m, "target_sync", config->dqn.target_sync);
 	pa_manifest_set_real(m, "switch_margin", config->dqn.switch_margin);
+	pa_manifest_set_real(m, "huber_delta", config->dqn.huber_delta);
 	pa_manifest_set_real(m, "q_lr", config->tabular.learning_rate);
 	pa_manifest_set_i64(m, "feature_columns", x->features.columns);
 	pa_manifest_set_i64(m, "warmup_bars", x->features.warmup);

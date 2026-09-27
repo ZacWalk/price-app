@@ -40,7 +40,7 @@ typedef struct pa_dqn_config
 	int32_t batch_size;
 	int32_t train_every;
 	int32_t target_sync;
-	double huber_delta;
+	double huber_delta; /* error, in scaled reward (bps), past which the loss turns linear */
 	/* Q error is larger than the cost of switching, so argmax flips on noise. Requiring the edge to cover the move is
 	   the correct decision rule; 0 is off. */
 	double switch_margin;

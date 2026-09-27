@@ -52,7 +52,8 @@ typedef struct pa_experiment_config
    3 seeds from 1, 5 bps, and the cost curve 1, 2, 5, 10. */
 pa_experiment_config pa_experiment_config_default(void);
 
-/* The folds that fit between first_bar and last_bar, in *folds from alloc (freed with *count entries; NULL when none
+/* The folds that fit between first_bar and last_bar. With a validation window no fold validates on a bar any fold tests,
+   so test windows are apart by the next fold's validation and its gaps; without one they are contiguous. In *folds from alloc (freed with *count entries; NULL when none
    fit). */
 dd_status pa_make_folds(const pa_experiment_config* config, int32_t first_bar, int32_t last_bar,
                         const dd_allocator* alloc, pa_fold** folds, size_t* count, dd_error* err);

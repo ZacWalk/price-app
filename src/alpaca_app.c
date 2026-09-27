@@ -7,8 +7,10 @@
 #include "libdesktop/platform.h"
 #include "libdesktop/sys/heap.h"
 #include "libdesktop/sys/info.h"
+#include "libdesktop/sys/launch.h"
 #include "libdesktop/sys/listing.h"
 #include "libdesktop/sys/log.h"
+#include "libdesktop/sys/settings.h"
 #include "libdesktop/sys/tasks.h"
 #include "libdesktop/sys/time.h"
 #include "libdesktop/ui.h"
@@ -38,10 +40,11 @@ enum
 	ID_FAVOURITES,
 	ID_MODES,
 	ID_MARKET,
-	ID_SEC,
-	ID_FRED,
-	ID_CFTC,
-	ID_FINRA,
+	ID_FILINGS,
+	ID_ECONOMY,
+	ID_POSITIONING,
+	ID_ECONOMY_PICK,
+	ID_POSITIONING_PICK,
 	ID_INPUT_LABEL,
 	ID_INPUT,
 	ID_LOAD,
@@ -54,13 +57,91 @@ enum
 	ID_LOG,
 	ID_SMA,
 	ID_PRICE,
+	ID_FORMS,
+	ID_FORMS_ALL,
+	ID_FORMS_REPORTS,
+	ID_FORMS_NEWS,
+	ID_FORMS_INSIDERS,
+	ID_HEADLINE,
+	ID_SERIES,
 	ID_TABLE,
+	ID_FILINGS_TABLE,
+	ID_NOTE,
+	ID_MESSAGE,
+	ID_MESSAGE_TITLE,
+	ID_MESSAGE_TEXT,
+	ID_CONTACT_ROW,
+	ID_CONTACT,
+	ID_CONTACT_SAVE,
+	ID_RETRY,
+	ID_KEY_PAGE,
 	ID_FEED,
 	ID_STATUS,
 	ID_READOUT,
 	TIMER_SMOKE,
 	ID_APP_ICON,
-	ID_PORTFOLIO
+	ID_PORTFOLIO,
+	ID_ECONOMY_FIRST = 100, /* one for each economy_choices, then the next for any other series */
+	ID_ECONOMY_OTHER = 108,
+	ID_POSITIONING_FIRST = 120 /* one for each positioning_choices */
+};
+
+enum
+{
+	POST_DATA = 1,
+	POST_SAVED, /* the cache's copy, while the network's is still being read */
+	POST_ACCOUNT
+};
+
+/* What a failed request asks the user for. */
+typedef enum job_need
+{
+	NEED_NOTHING,
+	NEED_CONTACT,
+	NEED_FRED_KEY
+} job_need;
+
+typedef enum value_kind
+{
+	VALUE_PLAIN,
+	VALUE_PERCENT,
+	VALUE_YEAR_CHANGE, /* shown as the percentage change from a year earlier */
+	VALUE_INDEX,
+	VALUE_THOUSANDS,
+	VALUE_BILLIONS
+} value_kind;
+
+typedef struct economy_choice
+{
+	const char* series;
+	const char* name;
+	value_kind kind;
+	double sample, swing; /* the demo's */
+} economy_choice;
+
+/* In the order of ID_ECONOMY_PICK's children. */
+static const economy_choice economy_choices[] = {
+	{"DGS10", "10-year Treasury yield", VALUE_PERCENT, 4.36, 0.3},
+	{"FEDFUNDS", "Federal funds rate", VALUE_PERCENT, 3.88, 0.4},
+	{"CPIAUCSL", "Inflation (CPI, change from a year earlier)", VALUE_YEAR_CHANGE, 320.0, 1.0},
+	{"UNRATE", "Unemployment rate", VALUE_PERCENT, 4.3, 0.2},
+	{"PAYEMS", "Jobs (nonfarm payrolls)", VALUE_THOUSANDS, 159000.0, 600.0},
+	{"GDP", "GDP (annual rate)", VALUE_BILLIONS, 30500.0, 500.0},
+	{"VIXCLS", "Stock volatility (VIX)", VALUE_INDEX, 17.0, 4.0},
+	{"T10Y2Y", "Yield curve (10-year minus 2-year)", VALUE_PERCENT, 0.5, 0.2},
+};
+_Static_assert(ID_ECONOMY_OTHER == ID_ECONOMY_FIRST + sizeof economy_choices / sizeof economy_choices[0],
+               "the other series follow the named ones");
+
+/* In the order of ID_POSITIONING_PICK's children: the CFTC's contract codes. */
+static const struct
+{
+	const char* code;
+	const char* name;
+} positioning_choices[] = {
+	{"13874A", "S&P 500"}, {"209742", "Nasdaq-100"},           {"239742", "Russell 2000"},
+	{"1170E1", "VIX"},     {"042601", "2-year Treasury note"}, {"043602", "10-year Treasury note"},
+	{"099741", "euro"},    {"097741", "Japanese yen"},         {"133741", "Bitcoin"},
 };
 
 typedef struct asset_line
@@ -73,13 +154,20 @@ typedef struct asset_line
 	char quantity[24], value[24], pnl[24], price[24], change[24];
 } asset_line;
 
-typedef struct research_line
+typedef struct series_line
 {
 	uint64_t key;
-	char date[FG_S_TIME_TEXT];
-	char known[FG_S_TIME_TEXT];
-	pa_alpaca_row data;
-} research_line;
+	char date[16];
+	char value[24], change[24], bought[24], sold[24], open_interest[24];
+} series_line;
+
+typedef struct filing_line
+{
+	uint64_t key; /* its place in the snapshot + 1 */
+	char date[16];
+	char accepted[FG_S_TIME_TEXT];
+	char form[24], name[64];
+} filing_line;
 
 typedef struct side_view
 {
@@ -98,23 +186,27 @@ typedef struct side_view
 typedef struct work_view
 {
 	ui_view view;
-	ui_tabs_state modes, intervals;
-	ui_box_state chart_tools;
-	ui_label_state input_label, feed, status, readout;
-	ui_button_state load;
+	ui_tabs_state modes, intervals, forms;
+	ui_dropdown_state economy, positioning;
+	ui_box_state chart_tools, message, contact_row;
+	ui_label_state input_label, feed, status, readout, headline, note, message_title, message_text;
+	ui_button_state load, contact_save, retry, key_page;
 	ui_check_state offline, log, sma;
-	ui_edit_state input;
-	ui_chart_state price;
-	ui_table_state table;
-	char input_text[PA_ALPACA_INPUT], undo[4096], label_text[64], feed_text[140], status_text[256], readout_text[192];
+	ui_edit_state input, contact;
+	ui_chart_state price, series;
+	ui_table_state table, filings;
+	char input_text[PA_ALPACA_INPUT], undo[4096], label_text[64], feed_text[140], status_text[320], readout_text[192];
+	char contact_text[PA_ALPACA_CONTACT], contact_undo[1024];
+	char headline_text[256], note_text[192], title_text[96], message_text_buffer[320];
 } work_view;
 
 typedef struct job_result
 {
 	dd_block block;
 	dd_error error;
-	dd_error cache_error;
 	char env_file[PA_PATH];
+	job_need need;
+	bool cache_failed;
 	union
 	{
 		pa_alpaca_account account;
@@ -123,31 +215,58 @@ typedef struct job_result
 	bool cached;
 } job_result;
 
+/* One kind of request: its worker reads the fields down to generation, which the UI thread leaves alone while busy. */
+typedef struct job
+{
+	struct alpaca_app* app;
+	pa_alpaca_query query;
+	bool offline, live;
+	char contact[PA_ALPACA_CONTACT];
+	uint64_t generation;
+	sys_queue queue;
+	sys_task task;
+	bool busy;
+	bool wanted; /* another is to follow, for whatever is asked for when this one ends */
+} job;
+
+/* What one tab asks for and shows. */
+typedef struct page
+{
+	pa_alpaca_query query;
+	pa_alpaca_snapshot shown; /* nothing when its count is 0 */
+	bool cached, failed, cache_failed;
+	job_need need;
+	int64_t loaded; /* when the network last answered; 0: not this session */
+	char error[256];
+} page;
+
 typedef struct alpaca_app
 {
 	const dd_allocator* alloc;
 	side_view side;
 	work_view work;
 	sys_tasks* tasks;
-	sys_task task;
-	sys_queue queue;
-	sys_queue* queues[1];
-	sys_strand strand;
+	job data_job, account_job;
+	sys_queue* queues[2];
+	sys_strand strands[2];
 	pa_alpaca_mode mode;
 	pa_alpaca_frame frame;
-	pa_alpaca_query pending;
-	pa_alpaca_snapshot snapshot;
+	pa_alpaca_forms forms;
+	page pages[PA_ALPACA_ACCOUNT];
+	pa_alpaca_query drawn; /* what the current tab last showed; mode ACCOUNT: nothing */
+	char contact[PA_ALPACA_CONTACT];
 	asset_line positions[PA_ALPACA_ASSETS], favourites[PA_ALPACA_ASSETS];
 	pa_alpaca_watchlist watchlists[PA_ALPACA_WATCHLISTS];
 	ui_section watch_sections[PA_ALPACA_WATCHLISTS];
 	pa_alpaca_equity equity[PA_ALPACA_EQUITY_POINTS];
-	research_line research[PA_ALPACA_ROWS];
+	/* The Economy or Positioning tab's: the chart's points oldest first, the table's lines newest first. */
+	pa_alpaca_point points[PA_ALPACA_POINTS];
+	series_line lines[PA_ALPACA_POINTS];
+	filing_line filings[PA_ALPACA_ROWS];
 	uint32_t position_count, favourite_count;
-	uint32_t smoke_checks;
-	char criteria[PA_ALPACA_ACCOUNT][PA_ALPACA_INPUT];
+	uint32_t smoke_step;
 	char env_path[PA_PATH], cache_path[PA_PATH];
-	bool account_live, offline, demo, offscreen, busy, initial_chart, accounts_loaded;
-	bool smoke_switched, smoke_selected;
+	bool account_live, offline, demo, offscreen, accounts_loaded;
 } alpaca_app;
 
 static alpaca_app app;
@@ -156,7 +275,7 @@ static alpaca_app app;
 static void alpaca_busy(void* ctx, ui_agent_list* out)
 {
 	const alpaca_app* a = (const alpaca_app*)ctx;
-	if (a->busy)
+	if (a->data_job.busy || a->account_job.busy)
 	{
 		ui_agent_list_add(out, dd_string_cstr("request"));
 	}
@@ -210,20 +329,48 @@ static const ui_def side_def[] = {
 };
 
 static const ui_def work_def[] = {
-	{.kind = UI_COLUMN, .children = 7, .pad = 12, .gap = 7},
-	{.kind = UI_TABS, .children = 5, .id = ID_MODES, VIEW_FIELD(work_view, modes)},
+	{.kind = UI_COLUMN, .children = 14, .pad = 12, .gap = 7},
+	{.kind = UI_TABS, .children = 4, .id = ID_MODES, VIEW_FIELD(work_view, modes)},
 	{.kind = UI_LABEL, .id = ID_MARKET, .text = DD_STR("Market")},
-	{.kind = UI_LABEL, .id = ID_SEC, .text = DD_STR("SEC")},
-	{.kind = UI_LABEL, .id = ID_FRED, .text = DD_STR("FRED / ALFRED")},
-	{.kind = UI_LABEL, .id = ID_CFTC, .text = DD_STR("CFTC")},
-	{.kind = UI_LABEL, .id = ID_FINRA, .text = DD_STR("FINRA")},
-	{.kind = UI_ROW, .children = 4, .gap = 8, .align = UI_ALIGN_CENTRE},
+	{.kind = UI_LABEL, .id = ID_FILINGS, .text = DD_STR("Filings")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY, .text = DD_STR("Economy")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING, .text = DD_STR("Positioning")},
+	{.kind = UI_DROPDOWN, .id = ID_ECONOMY_PICK, .children = 9, VIEW_FIELD(work_view, economy), .flags = UI_HIDDEN,
+	 .text = DD_STR("Economic series")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_FIRST, .text = DD_STR("10-year Treasury yield")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_FIRST + 1, .text = DD_STR("Federal funds rate")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_FIRST + 2, .text = DD_STR("Inflation (CPI)")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_FIRST + 3, .text = DD_STR("Unemployment rate")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_FIRST + 4, .text = DD_STR("Jobs (nonfarm payrolls)")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_FIRST + 5, .text = DD_STR("GDP")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_FIRST + 6, .text = DD_STR("Stock volatility (VIX)")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_FIRST + 7, .text = DD_STR("Yield curve (10-year minus 2-year)")},
+	{.kind = UI_LABEL, .id = ID_ECONOMY_OTHER, .text = DD_STR("Other series (type its ID)")},
+	{.kind = UI_ROW, .children = 5, .gap = 8, .align = UI_ALIGN_CENTRE},
+	{.kind = UI_DROPDOWN, .id = ID_POSITIONING_PICK, .children = 9, VIEW_FIELD(work_view, positioning), .grow = 1,
+	 .flags = UI_HIDDEN, .text = DD_STR("Futures market")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST, .text = DD_STR("S&&P 500")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST + 1, .text = DD_STR("Nasdaq-100")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST + 2, .text = DD_STR("Russell 2000")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST + 3, .text = DD_STR("VIX")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST + 4, .text = DD_STR("2-year Treasury note")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST + 5, .text = DD_STR("10-year Treasury note")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST + 6, .text = DD_STR("Euro")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST + 7, .text = DD_STR("Japanese yen")},
+	{.kind = UI_LABEL, .id = ID_POSITIONING_FIRST + 8, .text = DD_STR("Bitcoin")},
 	{.kind = UI_LABEL, .id = ID_INPUT_LABEL, VIEW_FIELD(work_view, input_label), TEXT_FIELD(work_view, label_text),
 	 .style = UI_TEXT_STRONG, .max_width = 110, .flags = UI_WRAP},
 	{.kind = UI_EDIT, .id = ID_INPUT, VIEW_FIELD(work_view, input), TEXT_FIELD(work_view, input_text),
 	 .extra = offsetof(work_view, undo), .extra_capacity = sizeof(((work_view*)0)->undo), .grow = 1},
 	{.kind = UI_BUTTON, .id = ID_LOAD, VIEW_FIELD(work_view, load), .text = DD_STR("Load"), .flags = UI_PRIMARY},
 	{.kind = UI_CHECK, .id = ID_OFFLINE, VIEW_FIELD(work_view, offline), .text = DD_STR("Offline")},
+	{.kind = UI_TABS, .id = ID_FORMS, .children = 4, VIEW_FIELD(work_view, forms), .style = UI_TABS_SEGMENTED,
+	 .flags = UI_HIDDEN,
+	 .text = DD_STR("Kind of filing")},
+	{.kind = UI_LABEL, .id = ID_FORMS_ALL, .text = DD_STR("All")},
+	{.kind = UI_LABEL, .id = ID_FORMS_REPORTS, .text = DD_STR("Reports")},
+	{.kind = UI_LABEL, .id = ID_FORMS_NEWS, .text = DD_STR("News")},
+	{.kind = UI_LABEL, .id = ID_FORMS_INSIDERS, .text = DD_STR("Insiders")},
 	{.kind = UI_ROW, .id = ID_INTERVALS, .children = 4, VIEW_FIELD(work_view, chart_tools), .gap = 10,
 	 .align = UI_ALIGN_CENTRE, .flags = UI_WRAP},
 	{.kind = UI_TABS, .id = ID_FRAMES, .children = 3, VIEW_FIELD(work_view, intervals)},
@@ -236,10 +383,34 @@ static const ui_def work_def[] = {
 	 .style = UI_TEXT_SMALL},
 	{.kind = UI_LABEL, .id = ID_READOUT, VIEW_FIELD(work_view, readout), TEXT_FIELD(work_view, readout_text),
 	 .style = UI_TEXT_CODE, .flags = UI_SELECTABLE},
+	{.kind = UI_LABEL, .id = ID_HEADLINE, VIEW_FIELD(work_view, headline), TEXT_FIELD(work_view, headline_text),
+	 .style = UI_TEXT_STRONG, .flags = UI_SELECTABLE | UI_WRAP | UI_HIDDEN},
 	{.kind = UI_CHART, .id = ID_PRICE, VIEW_FIELD(work_view, price), .grow = 1,
 	 .style = UI_CHART_CANDLE, .flags = UI_FOCUSABLE, .text = DD_STR("Market candles")},
-	{.kind = UI_TABLE, .id = ID_TABLE, VIEW_FIELD(work_view, table), .grow = 1,
-	 .flags = UI_HIDDEN, .text = DD_STR("Research observations")},
+	{.kind = UI_CHART, .id = ID_SERIES, VIEW_FIELD(work_view, series), .grow = 3,
+	 .style = UI_CHART_LINE, .flags = UI_FOCUSABLE | UI_HIDDEN, .text = DD_STR("Values over time")},
+	{.kind = UI_TABLE, .id = ID_TABLE, VIEW_FIELD(work_view, table), .grow = 2,
+	 .flags = UI_HIDDEN, .text = DD_STR("Values, newest first")},
+	{.kind = UI_TABLE, .id = ID_FILINGS_TABLE, VIEW_FIELD(work_view, filings), .grow = 1,
+	 .flags = UI_HIDDEN, .text = DD_STR("Filings, newest first")},
+	{.kind = UI_LABEL, .id = ID_NOTE, VIEW_FIELD(work_view, note), TEXT_FIELD(work_view, note_text),
+	 .style = UI_TEXT_SMALL, .flags = UI_WRAP | UI_HIDDEN},
+	{.kind = UI_COLUMN, .id = ID_MESSAGE, .children = 4, VIEW_FIELD(work_view, message), .grow = 1, .gap = 10,
+	 .align = UI_ALIGN_CENTRE | UI_JUSTIFY_CENTRE, .flags = UI_HIDDEN},
+	{.kind = UI_LABEL, .id = ID_MESSAGE_TITLE, VIEW_FIELD(work_view, message_title), TEXT_FIELD(work_view, title_text),
+	 .style = UI_TEXT_HEADING},
+	{.kind = UI_LABEL, .id = ID_MESSAGE_TEXT, VIEW_FIELD(work_view, message_text),
+	 TEXT_FIELD(work_view, message_text_buffer), .max_width = 440, .flags = UI_WRAP | UI_SELECTABLE},
+	{.kind = UI_ROW, .id = ID_CONTACT_ROW, .children = 2, VIEW_FIELD(work_view, contact_row), .max_width = 440, .gap = 8,
+	 .align = UI_ALIGN_CENTRE, .flags = UI_HIDDEN},
+	{.kind = UI_EDIT, .id = ID_CONTACT, VIEW_FIELD(work_view, contact), TEXT_FIELD(work_view, contact_text),
+	 .extra = offsetof(work_view, contact_undo), .extra_capacity = sizeof(((work_view*)0)->contact_undo), .grow = 1,
+	 .text = DD_STR("Name and contact email")},
+	{.kind = UI_BUTTON, .id = ID_CONTACT_SAVE, VIEW_FIELD(work_view, contact_save), .text = DD_STR("Save and load")},
+	{.kind = UI_ROW, .children = 2, .gap = 8},
+	{.kind = UI_BUTTON, .id = ID_RETRY, VIEW_FIELD(work_view, retry), .text = DD_STR("Retry"), .flags = UI_HIDDEN},
+	{.kind = UI_BUTTON, .id = ID_KEY_PAGE, VIEW_FIELD(work_view, key_page), .text = DD_STR("Get a free key"),
+	 .flags = UI_HIDDEN},
 	{.kind = UI_LABEL, .id = ID_STATUS, VIEW_FIELD(work_view, status), TEXT_FIELD(work_view, status_text),
 	 .style = UI_TEXT_SMALL, .flags = UI_WRAP | UI_SELECTABLE},
 };
@@ -289,12 +460,35 @@ static const ui_field candle_fields[] = {
 	{.use = UI_USE_VOLUME, .type = UI_TYPE_F64, .at = offsetof(pa_alpaca_candle, volume)},
 	{.use = UI_USE_VALUE, .type = UI_TYPE_F64, .at = offsetof(pa_alpaca_candle, sma20), .text = DD_STR("SMA 20")},
 };
-static const ui_field research_fields[] = {
-	{.use = UI_USE_KEY, .type = UI_TYPE_U64, .at = offsetof(research_line, key)},
-	{.use = UI_USE_COLUMN, CHARS(research_line, date), .text = DD_STR("Observation / report"), .width = 165},
-	{.use = UI_USE_COLUMN, CHARS(research_line, known), .text = DD_STR("Known at (UTC)"), .width = 170},
-	{.use = UI_USE_COLUMN, CHARS(research_line, data.item), .text = DD_STR("Series / form / market"), .width = 210},
-	{.use = UI_USE_COLUMN, CHARS(research_line, data.detail), .text = DD_STR("Value / detail"), .width = 265},
+static const ui_field point_fields[] = {
+	{.use = UI_USE_KEY, .type = UI_TYPE_I64, .at = offsetof(pa_alpaca_point, date)},
+	{.use = UI_USE_TIME, .type = UI_TYPE_TIME, .at = offsetof(pa_alpaca_point, date)},
+	{.use = UI_USE_VALUE, .type = UI_TYPE_F64, .at = offsetof(pa_alpaca_point, value), .text = DD_STR("Value"), .digits = 2},
+};
+#define SERIES_COLUMN(field, heading, size) \
+	{.use = UI_USE_COLUMN, CHARS(series_line, field), .text = DD_STR(heading), .width = size, .flags = UI_FIELD_RIGHT}
+static const ui_field economy_fields[] = {
+	{.use = UI_USE_KEY, .type = UI_TYPE_U64, .at = offsetof(series_line, key)},
+	{.use = UI_USE_COLUMN, CHARS(series_line, date), .text = DD_STR("Date"), .width = 110},
+	SERIES_COLUMN(value, "Value", 130),
+	SERIES_COLUMN(change, "Change", 130),
+};
+static const ui_field positioning_fields[] = {
+	{.use = UI_USE_KEY, .type = UI_TYPE_U64, .at = offsetof(series_line, key)},
+	{.use = UI_USE_COLUMN, CHARS(series_line, date), .text = DD_STR("Date"), .width = 100},
+	SERIES_COLUMN(value, "Net", 95),
+	SERIES_COLUMN(change, "Change", 95),
+	SERIES_COLUMN(bought, "Long", 95),
+	SERIES_COLUMN(sold, "Short", 95),
+	SERIES_COLUMN(open_interest, "Open interest", 115),
+};
+#undef SERIES_COLUMN
+static const ui_field filing_fields[] = {
+	{.use = UI_USE_KEY, .type = UI_TYPE_U64, .at = offsetof(filing_line, key)},
+	{.use = UI_USE_COLUMN, CHARS(filing_line, date), .text = DD_STR("Filed"), .width = 105},
+	{.use = UI_USE_COLUMN, CHARS(filing_line, form), .text = DD_STR("Form"), .width = 90},
+	{.use = UI_USE_COLUMN, CHARS(filing_line, name), .text = DD_STR("What it is"), .width = 240},
+	{.use = UI_USE_COLUMN, CHARS(filing_line, accepted), .text = DD_STR("Accepted (UTC)"), .width = 175},
 };
 // clang-format on
 
@@ -327,103 +521,426 @@ static void bind(ui_view* view, uint32_t id, const ui_field* fields, size_t fiel
 	                          .stride = (uint32_t)stride});
 }
 
+static page* current(alpaca_app* a)
+{
+	return &a->pages[a->mode];
+}
+
+/* A date, with its time to the minute in UTC. */
+static void date_text(int64_t time, bool date_only, char out[FG_S_TIME_TEXT])
+{
+	memset(out, 0, FG_S_TIME_TEXT);
+	if (fg_s_format_time(time, dd_slice_u8_make((uint8_t*)out, FG_S_TIME_TEXT), date_only, NULL) != DD_OK)
+	{
+		out[0] = '?';
+		out[1] = 0;
+	}
+	else if (!date_only)
+	{
+		out[10] = ' ';
+		out[16] = 0;
+	}
+}
+
 static void bind_candles(alpaca_app* a)
 {
-	const uint32_t count = a->snapshot.query.mode == PA_ALPACA_MARKET ? a->snapshot.count : 0;
-	const bool average = a->work.sma.value != 0 && count >= 20;
+	pa_alpaca_snapshot* data = &a->pages[PA_ALPACA_MARKET].shown;
+	const bool average = a->work.sma.value != 0 && data->count >= 20;
 	bind(&a->work.view, ID_PRICE, candle_fields, sizeof candle_fields / sizeof candle_fields[0] - (average ? 0 : 1),
-	     a->snapshot.data.candles, count, sizeof(pa_alpaca_candle));
+	     data->data.candles, data->count, sizeof(pa_alpaca_candle));
 }
 
 static void show_readout(alpaca_app* a, uint64_t time)
 {
-	if (a->snapshot.count == 0 || a->snapshot.query.mode != PA_ALPACA_MARKET)
+	const pa_alpaca_snapshot* data = &a->pages[PA_ALPACA_MARKET].shown;
+	if (data->count == 0)
 	{
 		return;
 	}
-	const pa_alpaca_candle* row = &a->snapshot.data.candles[a->snapshot.count - 1];
-	for (uint32_t i = 0; time != 0 && i < a->snapshot.count; ++i)
+	const pa_alpaca_candle* row = &data->data.candles[data->count - 1];
+	for (uint32_t i = 0; time != 0 && i < data->count; ++i)
 	{
-		if ((uint64_t)a->snapshot.data.candles[i].time == time)
+		if ((uint64_t)data->data.candles[i].time == time)
 		{
-			row = &a->snapshot.data.candles[i];
+			row = &data->data.candles[i];
 			break;
 		}
 	}
-	char date[FG_S_TIME_TEXT] = "?";
+	char date[FG_S_TIME_TEXT];
 	char text[192];
-	(void)fg_s_format_time(row->time, dd_slice_u8_make((uint8_t*)date, sizeof date), false, NULL);
+	date_text(row->time, false, date);
 	(void)snprintf(text, sizeof text, "%s  O %.6g  H %.6g  L %.6g  C %.6g  Vol %.6g", date, row->open, row->high,
 	               row->low, row->close, row->volume);
 	label(&a->work.view, ID_READOUT, text);
 }
 
-static void show_snapshot(alpaca_app* a, const job_result* result)
+/* A whole number with its thousands separated. */
+static void grouped(double value, bool sign, char out[24])
 {
-	a->snapshot = result->data.snapshot;
-	if (a->mode == PA_ALPACA_MARKET)
+	char digits[24];
+	const int n = snprintf(digits, sizeof digits, "%.0f", fabs(value));
+	if (n < 0 || n > 15)
+	{
+		(void)snprintf(out, 24, sign ? "%+.6g" : "%.6g", value);
+		return;
+	}
+	size_t at = 0;
+	if (value <= -0.5 || sign)
+	{
+		out[at++] = value <= -0.5 ? '-' : '+';
+	}
+	for (int i = 0; i < n; ++i)
+	{
+		if (i > 0 && (n - i) % 3 == 0)
+		{
+			out[at++] = ',';
+		}
+		out[at++] = digits[i];
+	}
+	out[at] = 0;
+}
+
+static void value_text(value_kind kind, double value, bool change, char out[24])
+{
+	switch (kind)
+	{
+	case VALUE_PLAIN: (void)snprintf(out, 24, change ? "%+.8g" : "%.8g", value); break;
+	case VALUE_PERCENT: (void)snprintf(out, 24, change ? "%+.2f" : "%.2f%%", value); break;
+	case VALUE_YEAR_CHANGE: (void)snprintf(out, 24, change ? "%+.1f" : "%.1f%%", value); break;
+	case VALUE_INDEX: (void)snprintf(out, 24, change ? "%+.2f" : "%.2f", value); break;
+	case VALUE_THOUSANDS:
+	case VALUE_BILLIONS: grouped(value, change, out); break;
+	}
+}
+
+static const economy_choice* economy_find(const char* series)
+{
+	for (size_t i = 0; i < sizeof economy_choices / sizeof economy_choices[0]; ++i)
+	{
+		if (strcmp(series, economy_choices[i].series) == 0)
+		{
+			return &economy_choices[i];
+		}
+	}
+	return NULL;
+}
+
+static uint32_t positioning_find(const char* code)
+{
+	for (uint32_t i = 0; i < sizeof positioning_choices / sizeof positioning_choices[0]; ++i)
+	{
+		if (strcmp(code, positioning_choices[i].code) == 0)
+		{
+			return i;
+		}
+	}
+	return 0;
+}
+
+/* What moved since the observation before, as ", up 0.04 points from 2026-05-28". */
+static void movement(const char* change, const char* unit, const char* from, char* out, size_t capacity)
+{
+	if (strpbrk(change, "123456789") == NULL)
+	{
+		(void)snprintf(out, capacity, ", unchanged from %s", from);
+	}
+	else
+	{
+		(void)snprintf(out, capacity, ", %s %s%s from %s", change[0] == '-' ? "down" : "up", change + 1, unit, from);
+	}
+}
+
+/* The Economy or Positioning tab's chart, table and headline; returns the number of observations. */
+static uint32_t show_series(alpaca_app* a, const pa_alpaca_snapshot* data, bool reset)
+{
+	const bool economy = data->query.mode == PA_ALPACA_ECONOMY;
+	const economy_choice* const choice = economy ? economy_find(data->query.input) : NULL;
+	const value_kind kind = !economy ? VALUE_THOUSANDS : (choice != NULL ? choice->kind : VALUE_PLAIN);
+	uint32_t count = data->count;
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		const pa_alpaca_report* report = &data->data.reports[i];
+		a->points[i] = economy ? data->data.points[i] : (pa_alpaca_point){report->date, report->bought - report->sold};
+	}
+	if (kind == VALUE_YEAR_CHANGE)
+	{
+		count = pa_alpaca_year_change(a->points, count);
+	}
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		pa_alpaca_point* point = &a->points[i];
+		series_line* line = &a->lines[count - i - 1];
+		memset(line, 0, sizeof *line);
+		line->key = i + 1u;
+		char date[FG_S_TIME_TEXT];
+		date_text(point->date, true, date);
+		(void)snprintf(line->date, sizeof line->date, "%.15s", date);
+		value_text(kind, point->value, false, line->value);
+		if (i > 0)
+		{
+			value_text(kind, point->value - a->points[i - 1].value, true, line->change);
+		}
+		if (!economy)
+		{
+			const pa_alpaca_report* report = &data->data.reports[i];
+			grouped(report->bought, false, line->bought);
+			grouped(report->sold, false, line->sold);
+			grouped(report->open_interest, false, line->open_interest);
+		}
+		/* Noon, so the chart's local time names the same day. */
+		point->date += 43200;
+	}
+	if (count == 0)
+	{
+		return 0;
+	}
+	ui_view* const view = &a->work.view;
+	if (reset)
+	{
+		a->work.series.x_first = 0;
+		a->work.series.x_last = 0;
+		a->work.series.hot = 0;
+	}
+	bind(view, ID_SERIES, point_fields, sizeof point_fields / sizeof point_fields[0], a->points, count,
+	     sizeof a->points[0]);
+	bind(view, ID_TABLE, economy ? economy_fields : positioning_fields,
+	     economy ? sizeof economy_fields / sizeof economy_fields[0]
+	             : sizeof positioning_fields / sizeof positioning_fields[0],
+	     a->lines, count, sizeof a->lines[0]);
+	const series_line* const last = &a->lines[0];
+	static const char* const value_units[] = {"", "", "", "", " thousand", " billion"};
+	static const char* const change_units[] = {"", " points", " points", "", " thousand", " billion"};
+	char moved[96] = "";
+	char text[256];
+	if (economy)
+	{
+		if (count > 1)
+		{
+			movement(last->change, change_units[kind], a->lines[1].date, moved, sizeof moved);
+		}
+		(void)snprintf(text, sizeof text, "%.80s: %s%s%s (%s)%s", choice != NULL ? choice->name : data->query.input,
+		               kind == VALUE_BILLIONS ? "$" : "", last->value, value_units[kind], last->date, moved);
+	}
+	else
+	{
+		const char* const market = positioning_choices[positioning_find(data->query.input)].name;
+		const bool sold_more = last->value[0] == '-';
+		if (count > 1)
+		{
+			(void)snprintf(moved, sizeof moved, " (%s since %s)", last->change, a->lines[1].date);
+		}
+		(void)snprintf(text, sizeof text, "Hedge funds were net %s %s %s futures contracts on %s%s",
+		               sold_more ? "short" : "long", last->value + (sold_more ? 1 : 0), market, last->date, moved);
+	}
+	label(view, ID_HEADLINE, text);
+	label(view, ID_NOTE,
+	      economy
+	          ? "From FRED. These are today's revised values, not those first published, so do not backtest on them."
+	          : "CFTC Traders in Financial Futures: leveraged funds, futures only. Counted on a Tuesday, normally "
+	            "published that Friday.");
+	return count;
+}
+
+static void show_filings(alpaca_app* a, const pa_alpaca_snapshot* data)
+{
+	for (uint32_t i = 0; i < data->count; ++i)
+	{
+		const pa_alpaca_filing* filing = &data->data.filings[i];
+		filing_line* row = &a->filings[i];
+		memset(row, 0, sizeof *row);
+		row->key = i + 1u;
+		char date[FG_S_TIME_TEXT];
+		date_text(filing->date, true, date);
+		(void)snprintf(row->date, sizeof row->date, "%.15s", date);
+		if (filing->accepted != INT64_MIN)
+		{
+			date_text(filing->accepted, false, row->accepted);
+		}
+		memcpy(row->form, filing->form, sizeof row->form);
+		memcpy(row->name, filing->name, sizeof row->name);
+	}
+	bind(&a->work.view, ID_FILINGS_TABLE, filing_fields, sizeof filing_fields / sizeof filing_fields[0], a->filings,
+	     data->count, sizeof a->filings[0]);
+	char text[256];
+	(void)snprintf(text, sizeof text, "%.40s: latest is %s (%s), filed %s", data->query.input, a->filings[0].name,
+	               a->filings[0].form, a->filings[0].date);
+	label(&a->work.view, ID_HEADLINE, text);
+	label(&a->work.view, ID_NOTE, "Double-click a filing to open it in your browser.");
+}
+
+static void show_candles(alpaca_app* a, const pa_alpaca_snapshot* data, bool reset)
+{
+	if (reset)
 	{
 		ui_chart_state* chart = &a->work.price;
-		const uint32_t count = a->snapshot.count;
-		chart->x_first = count > 120 ? (double)a->snapshot.data.candles[count - 120].time : 0;
-		chart->x_last = count > 120 ? (double)a->snapshot.data.candles[count - 1].time : 0;
+		const uint32_t count = data->count;
+		chart->x_first = count > 120 ? (double)data->data.candles[count - 120].time : 0;
+		chart->x_last = count > 120 ? (double)data->data.candles[count - 1].time : 0;
 		chart->hot = 0;
-		bind_candles(a);
-		show_readout(a, 0);
+	}
+	bind_candles(a);
+	show_readout(a, 0);
+}
+
+/* Whether the page's own request is running or about to. */
+static bool page_loading(const alpaca_app* a, const page* p)
+{
+	return a->data_job.wanted || (a->data_job.busy && pa_alpaca_query_same(&a->data_job.query, &p->query));
+}
+
+static void show_status(alpaca_app* a, const page* p)
+{
+	static const char* const units[] = {"candles", "filings", "observations", "weekly reports"};
+	char date[FG_S_TIME_TEXT];
+	char text[320];
+	date_text(p->shown.fetched, false, date);
+	if (p->shown.count == 0)
+	{
+		(void)snprintf(text, sizeof text, "%s", page_loading(a, p) ? "Loading..." : "Nothing loaded.");
+	}
+	else if (page_loading(a, p))
+	{
+		(void)snprintf(text, sizeof text, "Showing data from %s UTC. Refreshing...", date);
+	}
+	else if (p->failed)
+	{
+		(void)snprintf(text, sizeof text, "Showing data from %s UTC. %.220s", date, p->error);
+	}
+	else
+	{
+		(void)snprintf(text, sizeof text, "%s %s UTC | %" PRIu32 " %s%s",
+		               a->demo ? "Demo" : (p->cached ? "Saved" : "Updated"), date, p->shown.count, units[p->query.mode],
+		               p->cache_failed ? " | Could not save a copy for offline use" : "");
+	}
+	label(&a->work.view, ID_STATUS, text);
+}
+
+/* Whether the page must ask for SEC's contact. Offline needs none, so saved filings show. */
+static bool asks_contact(const alpaca_app* a, const page* p)
+{
+	return p->need == NEED_CONTACT && !a->offline;
+}
+
+/* What stands in for the data: that it is loading, or why it is missing and what to do. */
+static void show_message(alpaca_app* a, const page* p, bool shown)
+{
+	ui_view* const view = &a->work.view;
+	const bool waiting = page_loading(a, p);
+	const bool contact = shown && !waiting && asks_contact(a, p);
+	ui_show(view, ID_MESSAGE, shown);
+	ui_show(view, ID_CONTACT_ROW, contact);
+	ui_show(view, ID_RETRY, shown && !waiting && !contact);
+	ui_show(view, ID_KEY_PAGE, shown && !waiting && p->need == NEED_FRED_KEY);
+	if (!shown)
+	{
+		return;
+	}
+	label(view, ID_MESSAGE_TITLE,
+	      waiting                    ? "Loading..."
+	      : contact                  ? "SEC asks who is calling"
+	      : p->need == NEED_FRED_KEY ? "One free key needed"
+	                                 : "Nothing to show");
+	char text[320];
+	if (waiting)
+	{
+		text[0] = 0;
+	}
+	else if (contact)
+	{
+		(void)snprintf(text, sizeof text,
+		               "%.120s%sSEC requires a name and contact email from every program that reads its filings. Enter "
+		               "yours once: it stays on this computer and goes only to SEC.",
+		               p->error, p->error[0] != 0 ? " " : "");
+	}
+	else
+	{
+		(void)snprintf(text, sizeof text, "%s", p->error[0] != 0 ? p->error : "There is not enough history to show.");
+	}
+	label(view, ID_MESSAGE_TEXT, text);
+}
+
+/* Draw the current tab from what its page holds. */
+static void show_page(alpaca_app* a)
+{
+	ui_view* const view = &a->work.view;
+	const page* p = current(a);
+	const pa_alpaca_mode mode = a->mode;
+	const bool market = mode == PA_ALPACA_MARKET;
+	const bool filings = mode == PA_ALPACA_FILINGS;
+	uint32_t count = asks_contact(a, p) ? 0 : p->shown.count;
+	const bool reset = !pa_alpaca_query_same(&a->drawn, &p->query);
+	if (count != 0 && market)
+	{
+		show_candles(a, &p->shown, reset);
+	}
+	else if (count != 0 && filings)
+	{
+		show_filings(a, &p->shown);
+	}
+	else if (count != 0)
+	{
+		count = show_series(a, &p->shown, reset);
+	}
+	a->drawn = count != 0 ? p->query : (pa_alpaca_query){.mode = PA_ALPACA_ACCOUNT};
+	const bool data = count != 0;
+	if (!data || !market)
+	{
+		ui_unbind(view, ID_PRICE);
+		label(view, ID_READOUT, "");
+	}
+	if (!data || !filings)
+	{
+		ui_unbind(view, ID_FILINGS_TABLE);
+	}
+	if (!data || market || filings)
+	{
+		ui_unbind(view, ID_SERIES);
+		ui_unbind(view, ID_TABLE);
+	}
+	if (market)
+	{
 		char feed[140];
-		(void)snprintf(feed, sizeof feed, "%.31s | %s", a->snapshot.query.input,
-		               strchr(a->snapshot.query.input, '/') != NULL ? "Alpaca US crypto" : "IEX equities | raw");
-		label(&a->work.view, ID_FEED, feed);
+		(void)snprintf(feed, sizeof feed, "%.31s | %s", p->query.input,
+		               strchr(p->query.input, '/') != NULL ? "Alpaca US crypto" : "IEX equities | raw");
+		label(view, ID_FEED, feed);
 	}
-	else
-	{
-		for (uint32_t i = 0; i < a->snapshot.count; ++i)
-		{
-			research_line* row = &a->research[i];
-			memset(row, 0, sizeof *row);
-			row->key = i + 1u;
-			row->data = a->snapshot.data.rows[i];
-			(void)fg_s_format_time(row->data.date, dd_slice_u8_make((uint8_t*)row->date, sizeof row->date), true, NULL);
-			if (row->data.known == INT64_MIN)
-			{
-				memcpy(row->known, "Not provided", sizeof "Not provided");
-			}
-			else
-			{
-				(void)fg_s_format_time(row->data.known, dd_slice_u8_make((uint8_t*)row->known, sizeof row->known),
-				                       false, NULL);
-			}
-		}
-		bind(&a->work.view, ID_TABLE, research_fields, sizeof research_fields / sizeof research_fields[0], a->research,
-		     a->snapshot.count, sizeof a->research[0]);
-	}
-	char date[FG_S_TIME_TEXT] = "?";
-	char status[256];
-	(void)fg_s_format_time(a->snapshot.fetched, dd_slice_u8_make((uint8_t*)date, sizeof date), false, NULL);
-	if (!a->offline && result->cached)
-	{
-		(void)snprintf(status, sizeof status, "Showing saved data (%s) | %.190s", date,
-		               result->error.text[0] ? result->error.text : "Refresh failed.");
-	}
-	else
-	{
-		(void)snprintf(status, sizeof status, "%s | %s | %" PRIu32 " %s%s",
-		               a->demo ? "Demo" : (result->cached ? "Cached" : "Loaded"), date, a->snapshot.count,
-		               a->mode == PA_ALPACA_MARKET ? "candles" : "rows",
-		               !result->cached && result->cache_error.status != DD_OK ? " | Cache write failed" : "");
-	}
-	label(&a->work.view, ID_STATUS, status);
+	ui_show(view, ID_INTERVALS, market);
+	ui_show(view, ID_READOUT, market && data);
+	ui_show(view, ID_PRICE, market && data);
+	ui_show(view, ID_FORMS, filings);
+	ui_show(view, ID_FILINGS_TABLE, filings && data);
+	ui_show(view, ID_ECONOMY_PICK, mode == PA_ALPACA_ECONOMY);
+	ui_show(view, ID_POSITIONING_PICK, mode == PA_ALPACA_POSITIONING);
+	ui_show(view, ID_INPUT_LABEL, mode != PA_ALPACA_POSITIONING);
+	ui_show(view, ID_INPUT, mode != PA_ALPACA_POSITIONING);
+	ui_show(view, ID_SERIES, !market && !filings && data);
+	ui_show(view, ID_TABLE, !market && !filings && data);
+	ui_show(view, ID_HEADLINE, !market && data);
+	ui_show(view, ID_NOTE, !market && data);
+	show_message(a, p, !data);
+	show_status(a, p);
 }
 
 static void asset_row(asset_line* row, uint32_t index, const pa_alpaca_asset* asset, bool position)
 {
-	*row = (asset_line){.key = index + 1u, .unsupported = asset->unsupported, .price = "-", .change = "-"};
+	*row = (asset_line){.key = index + 1u,
+	                    .unsupported = asset->unsupported,
+	                    .value = "-",
+	                    .pnl = "-",
+	                    .price = "-",
+	                    .change = "-"};
 	memcpy(row->symbol, asset->symbol, sizeof row->symbol);
 	if (position)
 	{
 		(void)snprintf(row->quantity, sizeof row->quantity, "%.8g", asset->quantity);
-		(void)snprintf(row->value, sizeof row->value, fabs(asset->value) < 1e9 ? "%.2f" : "%.5g", asset->value);
-		(void)snprintf(row->pnl, sizeof row->pnl, fabs(asset->pnl) < 1e9 ? "%+.2f" : "%+.5g", asset->pnl);
+		if (isfinite(asset->value))
+		{
+			(void)snprintf(row->value, sizeof row->value, fabs(asset->value) < 1e9 ? "%.2f" : "%.5g", asset->value);
+		}
+		if (isfinite(asset->pnl))
+		{
+			(void)snprintf(row->pnl, sizeof row->pnl, fabs(asset->pnl) < 1e9 ? "%+.2f" : "%+.5g", asset->pnl);
+		}
 	}
 	if (asset->price > 0.0)
 	{
@@ -570,16 +1087,66 @@ static void demo_result(const pa_alpaca_query* query, job_result* result)
 			}
 		}
 	}
+	else if (query->mode == PA_ALPACA_FILINGS)
+	{
+		static const struct
+		{
+			int32_t days;
+			const char *form, *name;
+			bool forms[4]; /* by pa_alpaca_forms */
+		} filings[] = {
+			{0, "4", "Insider trade", {true, false, false, true}},
+			{4, "8-K", "News: a material event", {true, false, true, false}},
+			{24, "10-Q", "Quarterly report", {true, true, false, false}},
+			{25, "8-K", "News: a material event", {true, false, true, false}},
+			{88, "DEF 14A", "Proxy statement: votes and pay", {true, false, false, false}},
+			{160, "10-K", "Annual report", {true, true, false, false}},
+		};
+		data->cik = 1;
+		for (size_t i = 0; i < sizeof filings / sizeof filings[0]; ++i)
+		{
+			if (filings[i].forms[query->forms])
+			{
+				pa_alpaca_filing* row = &data->data.filings[data->count++];
+				row->date = INT64_C(1780012800) - filings[i].days * INT64_C(86400);
+				row->accepted = row->date + 75600;
+				(void)snprintf(row->form, sizeof row->form, "%s", filings[i].form);
+				(void)snprintf(row->name, sizeof row->name, "%s", filings[i].name);
+				(void)snprintf(row->accession, sizeof row->accession, "0000000000-26-%06u", (unsigned)(6 - i));
+			}
+		}
+	}
+	else if (query->mode == PA_ALPACA_ECONOMY)
+	{
+		const economy_choice* choice = economy_find(query->input);
+		const double sample = choice != NULL ? choice->sample : 100.0;
+		const double swing = choice != NULL ? choice->swing : 5.0;
+		/* A change from a year earlier needs a second year, and every day of it. */
+		const bool yearly = choice != NULL && choice->kind == VALUE_YEAR_CHANGE;
+		data->count = yearly ? 730 : 261;
+		int64_t day = INT64_C(1780012800) / 86400; /* a Friday */
+		for (uint32_t i = data->count; i-- > 0; --day)
+		{
+			while (!yearly && (day + 4) % 7 % 6 == 0)
+			{
+				--day;
+			}
+			const double back = (double)(data->count - 1 - i);
+			const double wave = swing * (sin(back * 0.045) + 0.25 * sin(back * 0.61));
+			data->data.points[i] = (pa_alpaca_point){day * 86400, sample + wave - (yearly ? back * 0.024 : 0.0)};
+		}
+	}
 	else
 	{
-		const pa_alpaca_row example[] = {
-			{INT64_C(1778803200), INT64_C(1778866200), "10-Q", "0000000000-26-000001"},
-			{INT64_C(1778803200), INT64_C(1778866200), "DGS10", "4.36"},
-			{INT64_C(1778803200), INT64_MIN, "E-mini S&P 500", "Open interest 1,200,000"},
-			{INT64_C(1777593600), INT64_MIN, "Debit balances (USD millions)", "1,025,000"},
-		};
-		data->count = 1;
-		data->data.rows[0] = example[query->mode - PA_ALPACA_SEC];
+		data->count = 104;
+		for (uint32_t i = 0; i < data->count; ++i)
+		{
+			const double back = (double)(data->count - 1 - i);
+			const double sold = 410000.0 + floor(60000.0 * sin(back * 0.09));
+			const double bought = 140000.0 + floor(25000.0 * cos(back * 0.17));
+			data->data.reports[i] = (pa_alpaca_report){INT64_C(1779753600) - (int64_t)back * 604800, bought, sold,
+			                                           2100000.0 + floor(90000.0 * sin(back * 0.05))};
+		}
 	}
 }
 
@@ -627,9 +1194,10 @@ static void show_env_file(alpaca_app* a, const char* path)
 	label(&a->side.view, ID_ENV_FILE, text);
 }
 
-static dd_status fetch_online(const alpaca_app* a, int64_t now, job_result* result)
+/* SEC is told who is asking: .env's SEC_USER_AGENT, or else the contact the Filings tab saved. */
+static dd_status fetch_online(const alpaca_app* a, const job* j, int64_t now, job_result* result)
 {
-	const pa_alpaca_mode mode = a->pending.mode;
+	const pa_alpaca_mode mode = j->query.mode;
 	dd_arena arena, secrets;
 	dd_arena_init_growable(&arena, a->alloc, 0);
 	dd_arena_init_growable(&secrets, a->alloc, 0);
@@ -643,11 +1211,17 @@ static dd_status fetch_online(const alpaca_app* a, int64_t now, job_result* resu
 	                           .clock = fg_os_clock(),
 	                           .max_response_bytes = 16 * 1024 * 1024,
 	                           .timeout_ms = 8000};
-	if (mode != PA_ALPACA_CFTC && mode != PA_ALPACA_FINRA)
+	fg_env env = {0};
+	if (mode != PA_ALPACA_POSITIONING)
 	{
-		fg_env env = {0};
 		status = load_env(a, &secrets, &arena, &env, result->env_file, err);
-		if (status == DD_NOT_FOUND && a->env_path[0] != 0)
+		if (mode == PA_ALPACA_FILINGS && status != DD_OK)
+		{
+			env = (fg_env){0};
+			*err = (dd_error){0};
+			status = DD_OK;
+		}
+		else if (status == DD_NOT_FOUND && a->env_path[0] != 0)
 		{
 			status = pa_fail(err, status, "The file selected by --env was not found.");
 		}
@@ -658,52 +1232,68 @@ static dd_status fetch_online(const alpaca_app* a, int64_t now, job_result* resu
 			               status == DD_MALFORMED ? "Invalid .env: " : "Cannot load credentials: ", err->text);
 			status = pa_fail(err, status, message);
 		}
-		if (status == DD_OK && (mode == PA_ALPACA_ACCOUNT || mode == PA_ALPACA_MARKET))
-		{
-			status = env_key(&env, "ALPACA_API_KEY", &keys.key, err);
-			if (status == DD_OK)
-			{
-				status = env_key(&env, "ALPACA_API_SECRET", &keys.secret, err);
-			}
-		}
-		if (status == DD_OK && mode == PA_ALPACA_SEC)
-		{
-			if (fg_env_get(&env, dd_string_cstr("SEC_USER_AGENT"), &config.user_agent, NULL) != DD_OK ||
-			    config.user_agent.len == 0)
-			{
-				status = pa_fail(err, DD_NOT_FOUND, "Set SEC_USER_AGENT to your name and contact email in .env.");
-			}
-		}
-		if (status == DD_OK && mode == PA_ALPACA_FRED)
-		{
-			if (fg_env_get(&env, dd_string_cstr("FRED_API_KEY"), &fred_key, NULL) != DD_OK || fred_key.len == 0)
-			{
-				status = pa_fail(err, DD_NOT_FOUND, "Set FRED_API_KEY in .env to fetch first releases.");
-			}
-		}
+	}
+	if (status == DD_OK && (mode == PA_ALPACA_ACCOUNT || mode == PA_ALPACA_MARKET))
+	{
+		status = env_key(&env, "ALPACA_API_KEY", &keys.key, err);
 		if (status == DD_OK)
 		{
-			status = fg_os_transport_open(a->alloc, &transport, err);
+			status = env_key(&env, "ALPACA_API_SECRET", &keys.secret, err);
 		}
-		if (status == DD_OK)
+	}
+	bool own_contact = false;
+	if (status == DD_OK && mode == PA_ALPACA_FILINGS)
+	{
+		own_contact = fg_env_get(&env, dd_string_cstr("SEC_USER_AGENT"), &config.user_agent, NULL) != DD_OK ||
+		              config.user_agent.len == 0;
+		if (own_contact)
 		{
-			transport.post = NULL;
-			status = fg_client_create(&config, a->alloc, &client, err);
+			config.user_agent = dd_string_cstr(j->contact);
 		}
+		if (config.user_agent.len == 0)
+		{
+			result->need = NEED_CONTACT;
+			status = pa_fail(err, DD_NOT_FOUND, "");
+		}
+	}
+	if (status == DD_OK && mode == PA_ALPACA_ECONOMY &&
+	    (fg_env_get(&env, dd_string_cstr("FRED_API_KEY"), &fred_key, NULL) != DD_OK || fred_key.len == 0))
+	{
+		result->need = NEED_FRED_KEY;
+		status = pa_fail(err, DD_NOT_FOUND,
+		                 "Economic data comes from FRED, which needs a free API key. Get one, add a line "
+		                 "FRED_API_KEY=your-key to .env, then choose Retry.");
+	}
+	if (status == DD_OK)
+	{
+		status = fg_os_transport_open(a->alloc, &transport, err);
+	}
+	if (status == DD_OK)
+	{
+		transport.post = NULL;
+		status = fg_client_create(&config, a->alloc, &client, err);
 	}
 	if (status == DD_OK)
 	{
 		if (mode == PA_ALPACA_ACCOUNT)
 		{
-			status = pa_alpaca_read_account(client, keys, a->account_live, &arena, &result->data.account, err);
+			status = pa_alpaca_read_account(client, keys, j->live, &arena, &result->data.account, err);
 		}
 		else if (mode == PA_ALPACA_MARKET)
 		{
-			status = pa_alpaca_read_market(client, keys, &a->pending, now, &arena, &result->data.snapshot, err);
+			status = pa_alpaca_read_market(client, keys, &j->query, now, &arena, &result->data.snapshot, err);
 		}
 		else
 		{
-			status = pa_alpaca_read_research(client, fred_key, &a->pending, now, &arena, &result->data.snapshot, err);
+			status = pa_alpaca_read_research(client, fred_key, &j->query, now, &arena, &result->data.snapshot, err);
+			if (mode == PA_ALPACA_FILINGS && status == DD_REFUSED && fg_client_http_status(client) == 403)
+			{
+				result->need = own_contact ? NEED_CONTACT : NEED_NOTHING;
+				status = pa_fail(err, status,
+				                 own_contact ? "SEC refused the saved contact."
+				                             : "SEC refused the request. Check SEC_USER_AGENT in .env: it should be "
+				                               "your name and contact email.");
+			}
 		}
 	}
 	fg_client_destroy(client, a->alloc);
@@ -713,207 +1303,396 @@ static dd_status fetch_online(const alpaca_app* a, int64_t now, job_result* resu
 	return status;
 }
 
-/* The request's answer: the demo's, the network's, or the cache's when the network has none. */
-static void fill_result(alpaca_app* a, job_result* result)
+static int64_t unix_now(void)
 {
-	if (a->demo)
-	{
-		demo_result(&a->pending, result);
-		return;
-	}
-	const int64_t now = sys_utc_now() / INT64_C(10000000) - INT64_C(11644473600);
-	const dd_string path = dd_string_cstr(a->cache_path);
-	dd_status status = a->offline ? DD_NOT_FOUND : fetch_online(a, now, result);
-	result->error.status = status;
-	if (a->pending.mode == PA_ALPACA_ACCOUNT)
-	{
-		return;
-	}
-	if (status == DD_OK)
-	{
-		result->cache_error.status = pa_alpaca_cache_write(path, &result->data.snapshot, a->alloc,
-		                                                   &result->cache_error);
-		return;
-	}
-	status = pa_alpaca_cache_read(path, &a->pending, a->alloc, &result->data.snapshot, &result->cache_error);
-	result->cache_error.status = status;
-	result->cached = status == DD_OK;
-	if (a->offline)
-	{
-		result->error = result->cache_error;
-	}
+	return sys_utc_now() / INT64_C(10000000) - INT64_C(11644473600);
 }
 
-static void run_job(void* ctx, dd_view_u8 payload)
+static job_result* new_result(const alpaca_app* a)
 {
-	alpaca_app* a = ctx;
-	uint64_t generation = 0;
-	memcpy(&generation, payload.p, sizeof generation);
 	job_result* result = dd_alloc(a->alloc, sizeof *result);
 	if (result != NULL)
 	{
 		memset(result, 0, sizeof *result);
 		result->block = (dd_block){.magic = 0x414c5041, .version = 1, .size = sizeof *result};
-		fill_result(a, result);
-		const dd_status posted = pf_post_block(&a->work.view, 1, generation, &result->block);
-		if (posted == DD_OK)
-		{
-			return;
-		}
+	}
+	return result;
+}
+
+/* Hands the result to the view, or frees it. */
+static bool post_result(alpaca_app* a, uint64_t token, uint64_t generation, job_result* result)
+{
+	const dd_status posted = pf_post_block(&a->work.view, token, generation, &result->block);
+	if (posted != DD_OK)
+	{
 		dd_block_free(&result->block, a->alloc);
 		sys_log_write(pf_log(), SYS_LOG_MESSAGE, dd_string_cstr("alpaca refresh delivery"), dd_status_name(posted));
 	}
+	return posted == DD_OK;
+}
+
+/* Saved data is posted at once, then what the network answers. */
+static void run_job(void* ctx, dd_view_u8 payload)
+{
+	(void)payload;
+	const job* j = ctx;
+	alpaca_app* a = j->app;
+	const bool account = j->query.mode == PA_ALPACA_ACCOUNT;
+	const dd_string path = dd_string_cstr(a->cache_path);
+	job_result* result = new_result(a);
+	if (result != NULL && a->demo)
+	{
+		demo_result(&j->query, result);
+	}
+	else if (result != NULL)
+	{
+		dd_status status = DD_OK;
+		if (!account)
+		{
+			status = pa_alpaca_cache_read(path, &j->query, a->alloc, &result->data.snapshot, &result->error);
+			result->cached = status == DD_OK;
+			result->error.status = status;
+			if (!j->offline)
+			{
+				if (result->cached)
+				{
+					(void)post_result(a, POST_SAVED, j->generation, result);
+				}
+				else
+				{
+					dd_block_free(&result->block, a->alloc);
+				}
+				result = new_result(a);
+			}
+		}
+		if (result != NULL && !j->offline)
+		{
+			status = fetch_online(a, j, unix_now(), result);
+			result->error.status = status;
+			if (status == DD_OK && !account)
+			{
+				result->cache_failed = pa_alpaca_cache_write(path, &result->data.snapshot, a->alloc, NULL) != DD_OK;
+			}
+		}
+	}
+	const uint64_t token = account ? POST_ACCOUNT : POST_DATA;
+	if (result != NULL && post_result(a, token, j->generation, result))
+	{
+		return;
+	}
 	/* No result to hand over, or it was refused: the view must still hear the request end, or it stays busy. */
-	const dd_status posted = pf_post(&a->work.view, 1, generation, dd_view_of(NULL, 0));
+	const dd_status posted = pf_post(&a->work.view, token, j->generation, dd_view_of(NULL, 0));
 	if (posted != DD_OK)
 	{
 		sys_log_write(pf_log(), SYS_LOG_MESSAGE, dd_string_cstr("alpaca refresh delivery"), dd_status_name(posted));
 	}
 }
 
-static void controls(alpaca_app* a)
+static bool start_job(alpaca_app* a, job* j, const pa_alpaca_query* query)
 {
-	const bool account = !a->busy && (!a->offline || a->demo);
-	ui_enable(&a->work.view, ID_MODES, !a->busy);
-	ui_enable(&a->work.view, ID_FRAMES, !a->busy);
-	ui_enable(&a->work.view, ID_OFFLINE, !a->busy);
-	ui_enable(&a->work.view, ID_LOAD, !a->busy);
-	ui_enable(&a->work.view, ID_INPUT, !a->busy);
-	ui_enable(&a->side.view, ID_ACCOUNT_MODE, account);
-	ui_enable(&a->side.view, ID_REFRESH_ACCOUNT, account);
-	ui_enable(&a->side.view, ID_POSITIONS, !a->busy);
-	ui_enable(&a->side.view, ID_FAVOURITES, !a->busy);
+	j->app = a;
+	j->query = *query;
+	j->offline = a->offline && !a->demo;
+	j->live = a->account_live;
+	memcpy(j->contact, a->contact, sizeof j->contact);
+	j->generation = a->work.view.generation;
+	j->wanted = false;
+	j->busy = sys_queue_post(&j->queue, run_job, j, dd_view_of(NULL, 0)) == DD_OK;
+	return j->busy;
 }
 
-static void start_job(alpaca_app* a, bool account)
+static void start_account(alpaca_app* a)
 {
-	if (a->busy || (account && a->offline && !a->demo))
+	job* j = &a->account_job;
+	if (a->offline && !a->demo)
 	{
 		return;
 	}
+	if (j->busy)
+	{
+		j->wanted = j->live != a->account_live;
+		label(&a->side.view, ID_ACCOUNT_STATE, "Reading Alpaca account...");
+		return;
+	}
+	static const pa_alpaca_query query = {.mode = PA_ALPACA_ACCOUNT};
+	label(&a->side.view, ID_ACCOUNT_STATE,
+	      start_job(a, j, &query) ? "Reading Alpaca account..." : "Could not start the request.");
+}
+
+static void start_data(alpaca_app* a)
+{
+	page* p = current(a);
+	if (!start_job(a, &a->data_job, &p->query))
+	{
+		p->failed = true;
+		(void)snprintf(p->error, sizeof p->error, "Could not start the request.");
+	}
+}
+
+/* Show the current tab, and refresh it unless its data is recent; force asks regardless. */
+static void load_page(alpaca_app* a, bool force)
+{
+	page* p = current(a);
+	job* j = &a->data_job;
+	const bool offline = a->offline && !a->demo;
+	const int64_t age = unix_now() - p->loaded;
+	const bool recent = p->loaded != 0 && age >= 0 && age < (a->mode == PA_ALPACA_MARKET ? 60 : 600);
+	j->wanted = false;
+	if (p->shown.count == 0 || (!offline && (force || !recent)))
+	{
+		p->failed = false;
+		p->need = NEED_NOTHING;
+		p->error[0] = 0;
+		if (!j->busy)
+		{
+			start_data(a);
+		}
+		else if (!pa_alpaca_query_same(&j->query, &p->query) || j->offline != offline ||
+		         strcmp(j->contact, a->contact) != 0)
+		{
+			j->wanted = true;
+		}
+	}
+	show_page(a);
+}
+
+/* What a tab asks for next. An equity's symbol is also the Filings tab's ticker. */
+static dd_status set_query(alpaca_app* a, pa_alpaca_mode mode, dd_string input, dd_error* err)
+{
+	pa_alpaca_query query;
+	const dd_status status = pa_alpaca_query_set(&query, mode, a->frame, pa_trim(input), err);
+	if (status != DD_OK)
+	{
+		return status;
+	}
+	if (mode == PA_ALPACA_FILINGS)
+	{
+		query.forms = a->forms;
+	}
+	page* p = &a->pages[mode];
+	if (!pa_alpaca_query_same(&query, &p->query))
+	{
+		p->query = query;
+		p->shown.count = 0;
+		p->loaded = 0;
+		p->failed = false;
+		p->need = NEED_NOTHING;
+		p->error[0] = 0;
+	}
+	if (mode == PA_ALPACA_MARKET && strchr(query.input, '/') == NULL)
+	{
+		return set_query(a, PA_ALPACA_FILINGS, dd_string_cstr(query.input), err);
+	}
+	return DD_OK;
+}
+
+/* The edit and the lists say what the current tab asks for. */
+static void show_query(alpaca_app* a)
+{
+	const page* p = current(a);
+	label(&a->work.view, ID_INPUT, p->query.input);
+	if (a->mode == PA_ALPACA_ECONOMY)
+	{
+		const economy_choice* choice = economy_find(p->query.input);
+		a->work.economy.value = choice == NULL ? (uint32_t)ID_ECONOMY_OTHER
+		                                       : (uint32_t)ID_ECONOMY_FIRST + (uint32_t)(choice - economy_choices);
+		ui_update(&a->work.view, ID_ECONOMY_PICK);
+	}
+	if (a->mode == PA_ALPACA_POSITIONING)
+	{
+		a->work.positioning.value = (uint32_t)ID_POSITIONING_FIRST + positioning_find(p->query.input);
+		ui_update(&a->work.view, ID_POSITIONING_PICK);
+	}
+}
+
+static void choose(alpaca_app* a, dd_string input, bool force)
+{
 	dd_error err = {0};
-	dd_status status = DD_OK;
-	if (account)
+	if (set_query(a, a->mode, input, &err) != DD_OK)
 	{
-		a->pending.mode = PA_ALPACA_ACCOUNT;
+		label(&a->work.view, ID_STATUS, err.text);
+		return;
 	}
-	else
-	{
-		status = pa_alpaca_query_set(&a->pending, a->mode, a->frame, dd_string_cstr(a->work.input_text), &err);
-		if (status == DD_OK)
-		{
-			if (a->pending.mode != a->snapshot.query.mode || a->pending.frame != a->snapshot.query.frame ||
-			    strcmp(a->pending.input, a->snapshot.query.input) != 0)
-			{
-				a->snapshot.count = 0;
-				ui_unbind(&a->work.view, ID_PRICE);
-				ui_unbind(&a->work.view, ID_TABLE);
-				label(&a->work.view, ID_READOUT, "");
-			}
-			(void)snprintf(a->criteria[a->mode], sizeof a->criteria[0], "%s", a->pending.input);
-		}
-	}
-	if (status == DD_OK)
-	{
-		const uint64_t generation = a->work.view.generation;
-		status = sys_queue_post(&a->queue, run_job, a, dd_view_of(&generation, sizeof generation));
-		if (status == DD_OK)
-		{
-			a->busy = true;
-			controls(a);
-			label(account ? &a->side.view : &a->work.view, account ? ID_ACCOUNT_STATE : ID_STATUS,
-			      account ? "Reading Alpaca account..." : (a->offline ? "Reading cache..." : "Loading data..."));
-			return;
-		}
-	}
-	label(account ? &a->side.view : &a->work.view, account ? ID_ACCOUNT_STATE : ID_STATUS,
-	      err.text[0] ? err.text : "Could not queue the request.");
+	show_query(a);
+	load_page(a, force);
+}
+
+static void load_typed(alpaca_app* a)
+{
+	choose(a, dd_string_cstr(a->mode == PA_ALPACA_POSITIONING ? current(a)->query.input : a->work.input_text), true);
 }
 
 static void set_mode(alpaca_app* a, pa_alpaca_mode next)
 {
-	const bool chart = next == PA_ALPACA_MARKET;
+	static const char* const labels[] = {"Symbol", "Ticker", "Series ID", ""};
 	a->mode = next;
 	a->work.modes.selected = (uint32_t)ID_MARKET + (uint32_t)next;
 	ui_update(&a->work.view, ID_MODES);
-	ui_show(&a->work.view, ID_INTERVALS, chart);
-	ui_show(&a->work.view, ID_READOUT, chart);
-	ui_show(&a->work.view, ID_PRICE, chart);
-	ui_show(&a->work.view, ID_TABLE, !chart);
-	static const char* const labels[] = {"Symbol", "Ticker / CIK", "Series ID", "TFF CSV / TSV", "Margin CSV / TSV"};
 	label(&a->work.view, ID_INPUT_LABEL, labels[next]);
-	label(&a->work.view, ID_INPUT, a->criteria[next]);
-	label(&a->work.view, ID_STATUS,
-	      chart ? "Load a symbol or select an asset from the sidebar." : "Enter a series or file, then Load.");
-	a->snapshot.count = 0;
-	ui_unbind(&a->work.view, ID_PRICE);
-	ui_unbind(&a->work.view, ID_TABLE);
-	label(&a->work.view, ID_READOUT, "");
-	if (a->demo || a->criteria[next][0] != 0)
+	show_query(a);
+	load_page(a, false);
+}
+
+static void save_contact(alpaca_app* a)
+{
+	const dd_string contact = pa_trim(dd_string_cstr(a->work.contact_text));
+	if (!pa_alpaca_contact_valid(contact))
 	{
-		start_job(a, false);
+		label(&a->work.view, ID_STATUS, "Enter a name and an email address, such as: Jane Smith jane@example.com");
+		return;
+	}
+	(void)pa_copy(a->contact, sizeof a->contact, contact);
+	if (!a->demo)
+	{
+		(void)sys_settings_set_text(pf_settings(), dd_string_cstr("sec"), dd_string_cstr("contact"), contact);
+	}
+	load_page(a, true);
+}
+
+/* A sample has no page of its own, and nothing a test does reaches the browser. */
+static void open_url(alpaca_app* a, dd_string url)
+{
+	dd_error err = {0};
+	if (a->demo)
+	{
+		label(&a->work.view, ID_STATUS, "The demo opens nothing in the browser.");
+	}
+	else if (sys_open_url(url, &err) != DD_OK)
+	{
+		label(&a->work.view, ID_STATUS, "Could not open the browser.");
 	}
 }
 
-static void job_done(alpaca_app* a, const ui_posted* posted)
+static void open_filing(alpaca_app* a, uint64_t key)
 {
-	const bool account = a->pending.mode == PA_ALPACA_ACCOUNT;
-	/* One request runs at a time, so its end frees the controls; a result for a showing since ended is dropped. */
-	a->busy = false;
-	controls(a);
+	const pa_alpaca_snapshot* data = &a->pages[PA_ALPACA_FILINGS].shown;
+	if (key == 0 || key > data->count)
+	{
+		return;
+	}
+	char url[320];
+	if (!pa_alpaca_filing_url(data->cik, &data->data.filings[key - 1], url, sizeof url))
+	{
+		label(&a->work.view, ID_STATUS, "This filing has no address to open.");
+		return;
+	}
+	open_url(a, dd_string_cstr(url));
+}
+
+static const job_result* posted_result(const alpaca_app* a, const ui_posted* posted)
+{
+	const dd_block* block = posted->generation == a->work.view.generation
+	                            ? dd_block_check(posted->payload, 0x414c5041, 1)
+	                            : NULL;
+	return block != NULL && block->size == sizeof(job_result) ? (const job_result*)block : NULL;
+}
+
+static void account_done(alpaca_app* a, const ui_posted* posted)
+{
+	job* j = &a->account_job;
+	const job_result* result = posted_result(a, posted);
+	j->busy = false;
 	if (posted->generation != a->work.view.generation)
 	{
 		return;
 	}
-	const dd_block* block = dd_block_check(posted->payload, 0x414c5041, 1);
-	if (block == NULL || block->size != sizeof(job_result))
+	if (j->wanted)
 	{
-		label(account ? &a->side.view : &a->work.view, account ? ID_ACCOUNT_STATE : ID_STATUS,
-		      "Could not allocate the request result.");
+		j->wanted = false;
+		start_account(a);
+	}
+	if (j->live != a->account_live || j->busy)
+	{
+		return;
+	}
+	if (result == NULL)
+	{
+		label(&a->side.view, ID_ACCOUNT_STATE, "Could not allocate the request result.");
+		return;
+	}
+	if (!a->demo)
+	{
+		show_env_file(a, result->env_file[0] != 0 ? result->env_file : "no file selected");
+	}
+	if (result->error.status == DD_OK)
+	{
+		show_account(a, &result->data.account);
 	}
 	else
 	{
-		const job_result* result = (const job_result*)block;
-		if (!a->demo && !a->offline && a->pending.mode != PA_ALPACA_CFTC && a->pending.mode != PA_ALPACA_FINRA)
+		char status[256];
+		(void)snprintf(status, sizeof status, "%s%.205s", a->accounts_loaded ? "Refresh failed; previous data. " : "",
+		               result->error.text[0] ? result->error.text : "Could not read account.");
+		label(&a->side.view, ID_ACCOUNT_STATE, status);
+	}
+}
+
+/* A page takes only the answer to what it asks for now; one overtaken by another choice is dropped. */
+static void data_done(alpaca_app* a, const ui_posted* posted)
+{
+	job* j = &a->data_job;
+	const bool saved = posted->token == POST_SAVED;
+	const job_result* result = posted_result(a, posted);
+	j->busy = saved;
+	if (posted->generation != a->work.view.generation)
+	{
+		return;
+	}
+	page* p = &a->pages[j->query.mode];
+	if (pa_alpaca_query_same(&p->query, &j->query))
+	{
+		if (result == NULL)
 		{
-			show_env_file(a, result->env_file[0] != 0 ? result->env_file : "no file selected");
+			p->failed = true;
+			(void)snprintf(p->error, sizeof p->error, "Could not allocate the request result.");
 		}
-		if (account)
+		else if (saved)
 		{
-			if (result->error.status == DD_OK)
+			if (p->shown.count == 0)
 			{
-				show_account(a, &result->data.account);
-			}
-			else
-			{
-				char status[256];
-				(void)snprintf(status, sizeof status, "%s%.205s",
-				               a->accounts_loaded ? "Refresh failed; previous data. " : "",
-				               result->error.text[0] ? result->error.text : "Could not read account.");
-				label(&a->side.view, ID_ACCOUNT_STATE, status);
+				p->shown = result->data.snapshot;
+				p->cached = true;
 			}
 		}
-		else if (result->error.status == DD_OK || result->cached)
+		else if (result->error.status == DD_OK)
 		{
-			show_snapshot(a, result);
+			p->shown = result->data.snapshot;
+			p->cached = result->cached;
+			p->cache_failed = result->cache_failed;
+			p->loaded = j->offline ? 0 : unix_now();
 		}
 		else
 		{
-			char status[256];
-			(void)snprintf(status, sizeof status, "%.195s%s",
-			               result->error.text[0] ? result->error.text : "Could not load data.",
-			               !a->offline && result->cache_error.status != DD_NOT_FOUND &&
-			                       result->cache_error.status != DD_OK
-			                   ? " | Cache read failed"
-			                   : "");
-			label(&a->work.view, ID_STATUS, status);
+			p->failed = true;
+			p->need = result->need;
+			const char* reason = result->error.text;
+			if (j->offline)
+			{
+				reason = "There is no saved copy of this. Turn off Offline to load it.";
+			}
+			else if (reason[0] == 0 && result->need != NEED_CONTACT)
+			{
+				reason = "The request failed. Try again.";
+			}
+			(void)snprintf(p->error, sizeof p->error, "%.250s", reason);
 		}
 	}
-	if (account && a->initial_chart)
+	if (!a->demo && result != NULL && result->env_file[0] != 0)
 	{
-		a->initial_chart = false;
-		start_job(a, false);
+		show_env_file(a, result->env_file);
 	}
+	if (!saved && j->wanted)
+	{
+		start_data(a);
+	}
+	show_page(a);
+}
+
+static void controls(alpaca_app* a)
+{
+	const bool account = !a->offline || a->demo;
+	ui_enable(&a->side.view, ID_ACCOUNT_MODE, account);
+	ui_enable(&a->side.view, ID_REFRESH_ACCOUNT, account);
 }
 
 static void show_account_mode(alpaca_app* a)
@@ -965,6 +1744,18 @@ static void load_app_icon(alpaca_app* a)
 	dd_arena_free(&scratch);
 }
 
+/* The symbol's chart, or its filings when those are what is being read. */
+static void show_asset(alpaca_app* a, const char* symbol)
+{
+	dd_error err = {0};
+	if (set_query(a, PA_ALPACA_MARKET, dd_string_cstr(symbol), &err) != DD_OK)
+	{
+		label(&a->work.view, ID_STATUS, err.text);
+		return;
+	}
+	set_mode(a, a->mode == PA_ALPACA_FILINGS && strchr(symbol, '/') == NULL ? PA_ALPACA_FILINGS : PA_ALPACA_MARKET);
+}
+
 static uint32_t side_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply* reply)
 {
 	(void)reply;
@@ -989,10 +1780,10 @@ static uint32_t side_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 	}
 	if (e->type == UI_EV_PRESS && e->id == ID_REFRESH_ACCOUNT)
 	{
-		start_job(a, true);
+		start_account(a);
 		return UI_DONE;
 	}
-	if (!a->busy && (!a->offline || a->demo) && e->type == UI_EV_SELECT && e->id == ID_ACCOUNT_MODE &&
+	if ((!a->offline || a->demo) && e->type == UI_EV_SELECT && e->id == ID_ACCOUNT_MODE &&
 	    (e->in.value == ID_ACCOUNT_PAPER || e->in.value == ID_ACCOUNT_LIVE))
 	{
 		const bool live = e->in.value == ID_ACCOUNT_LIVE;
@@ -1009,11 +1800,11 @@ static uint32_t side_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 			ui_unbind(&a->side.view, ID_EQUITY);
 			show_account_mode(a);
 			show_env_file(a, a->demo ? "not read" : "checking");
-			start_job(a, true);
+			start_account(a);
 		}
 		return UI_DONE;
 	}
-	if (!a->busy && (e->type == UI_EV_SELECT || e->type == UI_EV_OPEN))
+	if (e->type == UI_EV_SELECT || e->type == UI_EV_OPEN)
 	{
 		const uint64_t key = e->type == UI_EV_OPEN ? e->item : e->in.selection.focus;
 		const asset_line* asset = NULL;
@@ -1033,8 +1824,7 @@ static uint32_t side_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 			}
 			else
 			{
-				(void)snprintf(a->criteria[PA_ALPACA_MARKET], sizeof a->criteria[0], "%s", asset->symbol);
-				set_mode(a, PA_ALPACA_MARKET);
+				show_asset(a, asset->symbol);
 			}
 			return UI_DONE;
 		}
@@ -1042,37 +1832,205 @@ static uint32_t side_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 	return UI_DEFAULT;
 }
 
+/* The offscreen demo's next step, once its requests have ended; returns what went wrong. */
+static const char* smoke_step(alpaca_app* a)
+{
+	const work_view* const work = &a->work;
+	const side_view* const side = &a->side;
+	const float width = work->view.bounds.width;
+	const ld_rectf icon = side->app_icon.control.bounds;
+	const ld_rectf account = side->account_mode.control.bounds;
+	const ld_rectf refresh = side->refresh.control.bounds;
+	const ld_rectf offline = work->offline.control.bounds;
+	const ld_rectf pick = a->mode == PA_ALPACA_POSITIONING ? work->positioning.control.bounds
+	                                                       : work->input.control.bounds;
+	if (account.width < 120 || refresh.width <= 0 || refresh.x + refresh.width > side->view.bounds.width ||
+	    pick.width <= 0 || work->load.control.bounds.width <= 0 || offline.width <= 0 ||
+	    offline.x + offline.width > width || work->status.control.bounds.height <= 0)
+	{
+		return "clipped the account or research controls";
+	}
+	if (side->app_icon.texture.generation == 0 || fabsf(icon.width - 72.0f) > 0.01f ||
+	    fabsf(icon.height - 72.0f) > 0.01f || icon.x + icon.width > account.x)
+	{
+		return "failed to display its 72-DIP icon left of the account selector";
+	}
+	if (a->smoke_step == 7)
+	{
+		const ld_rectf contact = work->contact.control.bounds;
+		const ld_rectf save = work->contact_save.control.bounds;
+		if (contact.width < 100 || save.width <= 0 || contact.x < 0 || save.x + save.width > width ||
+		    save.y + save.height > work->status.control.bounds.y || work->filings.items.binding.count != 0)
+		{
+			return "clipped the panel that asks for SEC's contact";
+		}
+		a->offline = true;
+		show_page(a);
+		if (work->filings.items.binding.count == 0)
+		{
+			return "hid saved filings offline behind the panel that asks for SEC's contact";
+		}
+		puts("Alpaca demo painted 4 modes, the contact panel, 2 positions, 2 watchlists and an equity chart.");
+		pf_quit(0);
+		return NULL;
+	}
+	pf_window_info info;
+	const ui_binding* const favourites = &side->favourites.items.binding;
+	if (pf_window_get(WIN_MAIN, &info) != DD_OK || info.frames == 0 || a->position_count != 2 ||
+	    a->favourite_count != 4 || side->positions.items.binding.count != 2 || favourites->count != 4 ||
+	    favourites->section_count != 2 || favourites->sections[1].first != 3 || side->equity.binding.count != 22 ||
+	    side->equity.control.bounds.height <= 0.0f || a->positions[0].trend <= 0 || a->positions[1].trend >= 0 ||
+	    a->favourites[2].trend != 0 || !pa_eq(dd_string_cstr(a->favourites[1].price), "478.31"))
+	{
+		return "failed to bind or paint its account";
+	}
+	static const uint32_t rows[] = {240, 6, 261, 104};
+	const uint32_t bound = a->mode == PA_ALPACA_MARKET    ? work->price.binding.count
+	                       : a->mode == PA_ALPACA_FILINGS ? work->filings.items.binding.count
+	                                                      : work->table.items.binding.count;
+	if (bound != rows[a->mode] || (a->mode >= PA_ALPACA_ECONOMY && work->series.binding.count != bound))
+	{
+		return "failed to bind or paint its data";
+	}
+	switch (a->smoke_step++)
+	{
+	case 0:
+	{
+		if (pf_window_set_size(WIN_MAIN, (ld_size){740, 560}) != DD_OK)
+		{
+			return "could not resize its window";
+		}
+		const bool live = !a->account_live;
+		const uint32_t target = live ? ID_ACCOUNT_LIVE : ID_ACCOUNT_PAPER;
+		const ui_event select = {.type = UI_EV_SELECT, .id = ID_ACCOUNT_MODE, .in.value = target};
+		(void)side_heard(a, &a->side.view, &select, NULL);
+		if (a->account_live != live || a->accounts_loaded || a->position_count != 0 || a->favourite_count != 0 ||
+		    !a->account_job.busy || side->account_mode.selected != target || side->positions.items.binding.count != 0 ||
+		    favourites->count != 0 || favourites->section_count != 0 || side->equity.binding.count != 0)
+		{
+			return "failed to switch accounts without showing the previous portfolio";
+		}
+		break;
+	}
+	case 1:
+	{
+		const ui_action select = {.kind = UI_DO_SELECT,
+		                          .via = UI_VIA_TEST,
+		                          .view = side->view.index,
+		                          .id = ID_FAVOURITES,
+		                          .key = 4};
+		if (ui_window_act(pf_window_ui(WIN_MAIN), &select) != DD_OK)
+		{
+			return "could not select a ticker from a watchlist";
+		}
+		break;
+	}
+	case 2:
+		if (strcmp(a->pages[PA_ALPACA_MARKET].shown.query.input, "BTC/USD") != 0)
+		{
+			return "failed to chart the ticker selected from a watchlist";
+		}
+		/* The second choice comes while the first is loading, and must win. */
+		set_mode(a, PA_ALPACA_FILINGS);
+		set_mode(a, PA_ALPACA_ECONOMY);
+		break;
+	case 3:
+		if (a->mode != PA_ALPACA_ECONOMY)
+		{
+			return "lost a tab chosen while another was loading";
+		}
+		set_mode(a, PA_ALPACA_FILINGS);
+		break;
+	case 4: set_mode(a, PA_ALPACA_POSITIONING); break;
+	case 5: set_mode(a, PA_ALPACA_FILINGS); break;
+	default:
+		current(a)->need = NEED_CONTACT;
+		show_page(a);
+		break;
+	}
+	return NULL;
+}
+
 static uint32_t work_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply* reply)
 {
 	(void)reply;
 	alpaca_app* a = ctx;
-	if (e->type == UI_EV_POSTED && e->in.posted.token == 1)
+	if (e->type == UI_EV_POSTED && (e->in.posted.token == POST_DATA || e->in.posted.token == POST_SAVED))
 	{
-		job_done(a, &e->in.posted);
+		data_done(a, &e->in.posted);
 		return UI_DONE;
 	}
-	if (e->type == UI_EV_PRESS && e->id == ID_LOAD)
+	if (e->type == UI_EV_POSTED && e->in.posted.token == POST_ACCOUNT)
 	{
-		start_job(a, false);
+		account_done(a, &e->in.posted);
 		return UI_DONE;
 	}
-	if (e->type == UI_EV_COMMIT && e->id == ID_INPUT && e->via == UI_VIA_KEY &&
-	    strcmp(a->work.input_text, a->criteria[a->mode]) != 0)
+	if (e->type == UI_EV_PRESS)
 	{
-		start_job(a, false);
+		switch (e->id)
+		{
+		case ID_LOAD: load_typed(a); return UI_DONE;
+		case ID_RETRY: load_page(a, true); return UI_DONE;
+		case ID_CONTACT_SAVE: save_contact(a); return UI_DONE;
+		case ID_KEY_PAGE:
+			open_url(a, dd_string_cstr("https://fred.stlouisfed.org/docs/api/api_key.html"));
+			return UI_DONE;
+		default: break;
+		}
+	}
+	if (e->type == UI_EV_COMMIT && e->via == UI_VIA_KEY)
+	{
+		if (e->id == ID_INPUT && strcmp(a->work.input_text, current(a)->query.input) != 0)
+		{
+			load_typed(a);
+			return UI_DONE;
+		}
+		if (e->id == ID_CONTACT && a->work.contact_text[0] != 0)
+		{
+			save_contact(a);
+			return UI_DONE;
+		}
+	}
+	if (e->type == UI_EV_OPEN && e->id == ID_FILINGS_TABLE)
+	{
+		open_filing(a, e->item);
 		return UI_DONE;
 	}
 	if (e->type == UI_EV_SELECT)
 	{
-		if (!a->busy && e->id == ID_MODES && e->in.value >= ID_MARKET && e->in.value <= ID_FINRA)
+		const uint32_t value = (uint32_t)e->in.value;
+		if (e->id == ID_MODES && value >= ID_MARKET && value <= ID_POSITIONING)
 		{
-			set_mode(a, (pa_alpaca_mode)(e->in.value - ID_MARKET));
+			set_mode(a, (pa_alpaca_mode)(value - ID_MARKET));
 			return UI_DONE;
 		}
-		if (!a->busy && e->id == ID_FRAMES && e->in.value >= ID_5MIN && e->in.value <= ID_1DAY)
+		if (e->id == ID_FRAMES && value >= ID_5MIN && value <= ID_1DAY)
 		{
-			a->frame = (pa_alpaca_frame)(e->in.value - ID_5MIN);
-			start_job(a, false);
+			a->frame = (pa_alpaca_frame)(value - ID_5MIN);
+			choose(a, dd_string_cstr(current(a)->query.input), false);
+			return UI_DONE;
+		}
+		if (e->id == ID_FORMS && value >= ID_FORMS_ALL && value <= ID_FORMS_INSIDERS)
+		{
+			a->forms = (pa_alpaca_forms)(value - ID_FORMS_ALL);
+			choose(a, dd_string_cstr(current(a)->query.input), false);
+			return UI_DONE;
+		}
+		if (e->id == ID_ECONOMY_PICK && value >= ID_ECONOMY_FIRST && value < ID_ECONOMY_OTHER)
+		{
+			choose(a, dd_string_cstr(economy_choices[value - ID_ECONOMY_FIRST].series), false);
+			return UI_DONE;
+		}
+		if (e->id == ID_ECONOMY_PICK && value == ID_ECONOMY_OTHER)
+		{
+			label(view, ID_INPUT, "");
+			ui_focus(view, ID_INPUT);
+			return UI_DONE;
+		}
+		if (e->id == ID_POSITIONING_PICK && value >= ID_POSITIONING_FIRST &&
+		    value < ID_POSITIONING_FIRST + sizeof positioning_choices / sizeof positioning_choices[0])
+		{
+			choose(a, dd_string_cstr(positioning_choices[value - ID_POSITIONING_FIRST].code), false);
 			return UI_DONE;
 		}
 		if (e->id == ID_PRICE)
@@ -1083,14 +2041,14 @@ static uint32_t work_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 	}
 	if (e->type == UI_EV_TOGGLE)
 	{
-		if (e->id == ID_OFFLINE && !a->busy)
+		if (e->id == ID_OFFLINE)
 		{
 			a->offline = e->in.value != 0;
 			controls(a);
 			show_env_file(a, a->demo || a->offline ? "not read" : "not checked");
 			label(&a->side.view, ID_ACCOUNT_STATE,
 			      a->offline ? "Offline: account refresh disabled." : "Select Refresh account.");
-			start_job(a, false);
+			load_page(a, true);
 			return UI_DONE;
 		}
 		if (e->id == ID_LOG)
@@ -1105,98 +2063,15 @@ static uint32_t work_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 			return UI_DONE;
 		}
 	}
-	if (e->type == UI_EV_TIMER && e->id == TIMER_SMOKE && !a->busy)
+	if (e->type == UI_EV_TIMER && e->id == TIMER_SMOKE)
 	{
-		pf_window_info info;
-		const bool market = a->mode == PA_ALPACA_MARKET;
-		const ui_picture_state* icon = &a->side.app_icon;
-		const ld_rectf icon_bounds = icon->control.bounds;
-		const ld_rectf account = a->side.account_mode.control.bounds;
-		const ld_rectf refresh = a->side.refresh.control.bounds;
-		const ld_rectf offline = a->work.offline.control.bounds;
-		if (account.width < 120 || refresh.width <= 0 || refresh.x + refresh.width > a->side.view.bounds.width ||
-		    a->work.input.control.bounds.width <= 0 || a->work.load.control.bounds.width <= 0 || offline.width <= 0 ||
-		    offline.x + offline.width > view->bounds.width || a->work.status.control.bounds.height <= 0)
+		if (!a->data_job.busy && !a->account_job.busy)
 		{
-			fputs("Alpaca demo clipped the account or research controls.\n", stderr);
-			pf_quit(1);
-			return UI_DONE;
-		}
-		if (icon->texture.generation == 0 || fabsf(icon_bounds.width - 72.0f) > 0.01f ||
-		    fabsf(icon_bounds.height - 72.0f) > 0.01f ||
-		    icon_bounds.x + icon_bounds.width > a->side.account_mode.control.bounds.x)
-		{
-			fputs("Alpaca demo failed to display its 72-DIP icon left of the account selector.\n", stderr);
-			pf_quit(1);
-			return UI_DONE;
-		}
-		const bool ok = pf_window_get(WIN_MAIN, &info) == DD_OK && info.frames > 0 && a->position_count == 2 &&
-		                a->favourite_count == 4 && a->side.positions.items.binding.count == 2 &&
-		                a->side.favourites.items.binding.count == 4 &&
-		                a->side.favourites.items.binding.section_count == 2 &&
-		                a->side.favourites.items.binding.sections[1].first == 3 && a->side.equity.binding.count == 22 &&
-		                a->side.equity.control.bounds.height > 0.0f && a->positions[0].trend > 0 &&
-		                a->positions[1].trend < 0 && a->favourites[2].trend == 0 &&
-		                pa_eq(dd_string_cstr(a->favourites[1].price), "478.31") && a->snapshot.query.mode == a->mode &&
-		                (market ? a->work.price.binding.count == 240 : a->work.table.items.binding.count == 1);
-		if (!ok)
-		{
-			fputs("Alpaca demo failed to bind or paint its data.\n", stderr);
-			pf_quit(1);
-		}
-		else if (!a->smoke_switched)
-		{
-			if (pf_window_set_size(WIN_MAIN, (ld_size){740, 560}) != DD_OK)
+			const char* const wrong = smoke_step(a);
+			if (wrong != NULL)
 			{
+				fprintf(stderr, "Alpaca demo %s.\n", wrong);
 				pf_quit(1);
-				return UI_DONE;
-			}
-			const bool live = !a->account_live;
-			const uint32_t target = live ? ID_ACCOUNT_LIVE : ID_ACCOUNT_PAPER;
-			const ui_event select = {.type = UI_EV_SELECT, .id = ID_ACCOUNT_MODE, .in.value = target};
-			(void)side_heard(a, &a->side.view, &select, NULL);
-			if (a->account_live != live || a->accounts_loaded || a->position_count != 0 || a->favourite_count != 0 ||
-			    !a->busy || a->side.account_mode.selected != target || a->side.positions.items.binding.count != 0 ||
-			    a->side.favourites.items.binding.count != 0 || a->side.favourites.items.binding.section_count != 0 ||
-			    a->side.equity.binding.count != 0)
-			{
-				fputs("Alpaca demo failed to switch accounts without showing the previous portfolio.\n", stderr);
-				pf_quit(1);
-			}
-			a->smoke_switched = true;
-			return UI_DONE;
-		}
-		else if (!a->smoke_selected)
-		{
-			const ui_action select = {.kind = UI_DO_SELECT,
-			                          .via = UI_VIA_TEST,
-			                          .view = a->side.view.index,
-			                          .id = ID_FAVOURITES,
-			                          .key = 4};
-			if (ui_window_act(pf_window_ui(WIN_MAIN), &select) != DD_OK)
-			{
-				fputs("Alpaca demo could not select a ticker from a watchlist.\n", stderr);
-				pf_quit(1);
-			}
-			a->smoke_selected = true;
-		}
-		else if (a->smoke_checks == 0 && strcmp(a->snapshot.query.input, "BTC/USD") != 0)
-		{
-			fputs("Alpaca demo failed to chart the ticker selected from a watchlist.\n", stderr);
-			pf_quit(1);
-		}
-		else
-		{
-			++a->smoke_checks;
-			if (a->mode == PA_ALPACA_FINRA)
-			{
-				printf("Alpaca demo painted %" PRIu32 " modes, 2 positions, 2 watchlists and an equity chart.\n",
-				       a->smoke_checks);
-				pf_quit(0);
-			}
-			else
-			{
-				set_mode(a, (pa_alpaca_mode)((uint32_t)a->mode + 1));
 			}
 		}
 		return UI_DONE;
@@ -1219,9 +2094,16 @@ static dd_status setup_arguments(alpaca_app* a, dd_view_string args, bool agent)
 	memset(&line, 0, sizeof line);
 	a->demo = agent;
 	a->frame = PA_ALPACA_1DAY;
-	memcpy(a->criteria[PA_ALPACA_MARKET], "AAPL", sizeof "AAPL");
-	memcpy(a->criteria[PA_ALPACA_SEC], "AAPL", sizeof "AAPL");
-	memcpy(a->criteria[PA_ALPACA_FRED], "DGS10", sizeof "DGS10");
+	static const char* const inputs[] = {"AAPL", "AAPL", "DGS10", "13874A"};
+	for (uint32_t i = 0; i < PA_ALPACA_ACCOUNT; ++i)
+	{
+		const dd_status status = pa_alpaca_query_set(&a->pages[i].query, (pa_alpaca_mode)i, a->frame,
+		                                             dd_string_cstr(inputs[i]), NULL);
+		if (status != DD_OK)
+		{
+			return status;
+		}
+	}
 	for (size_t i = 1; i < args.len; ++i)
 	{
 		const dd_string arg = args.p[i];
@@ -1249,16 +2131,22 @@ static dd_status setup_arguments(alpaca_app* a, dd_view_string args, bool agent)
 		else if (pa_eq(arg, "--env") || pa_eq(arg, "--symbol"))
 		{
 			const bool env = pa_eq(arg, "--env");
-			char* out = env ? a->env_path : a->criteria[PA_ALPACA_MARKET];
-			const size_t capacity = env ? sizeof a->env_path : sizeof a->criteria[0];
-			if (i + 1 == args.len || args.p[i + 1].len == 0 || args.p[i + 1].len >= capacity)
+			if (i + 1 == args.len || args.p[i + 1].len == 0 || (env && args.p[i + 1].len >= sizeof a->env_path))
 			{
 				fputs("Alpaca viewer: --env and --symbol require a value.\n", stderr);
 				return DD_INVALID_ARGUMENT;
 			}
 			const dd_string value = args.p[++i];
-			memcpy(out, value.p, value.len);
-			out[value.len] = 0;
+			dd_error err = {0};
+			if (env)
+			{
+				(void)pa_copy(a->env_path, sizeof a->env_path, value);
+			}
+			else if (set_query(a, PA_ALPACA_MARKET, value, &err) != DD_OK)
+			{
+				fprintf(stderr, "Alpaca viewer: --symbol: %s\n", err.text);
+				return DD_INVALID_ARGUMENT;
+			}
 		}
 		else if (!read_elsewhere(&line, arg))
 		{
@@ -1289,15 +2177,18 @@ static dd_status app_start(void* ctx, const pf_start* start)
 			return status == DD_OK ? DD_LIMIT : status;
 		}
 		path[folder.len] = 0;
-		if (!pa_join(a->cache_path, path, "market-research-v1.cdb"))
+		if (!pa_join(a->cache_path, path, "market-research-v2.cdb"))
 		{
 			return DD_LIMIT;
 		}
-	}
-	else
-	{
-		memcpy(a->criteria[PA_ALPACA_CFTC], "sample-tff.csv", sizeof "sample-tff.csv");
-		memcpy(a->criteria[PA_ALPACA_FINRA], "sample-margin.csv", sizeof "sample-margin.csv");
+		size_t needed = 0;
+		dd_string contact = {0};
+		const dd_status found = sys_settings_get_text(pf_settings(), dd_string_cstr("sec"), dd_string_cstr("contact"),
+		                                              dd_slice_u8_make((uint8_t*)path, sizeof path), &contact, &needed);
+		if (found == DD_OK && pa_alpaca_contact_valid(contact))
+		{
+			(void)pa_copy(a->contact, sizeof a->contact, contact);
+		}
 	}
 	const pf_window_desc desc = {.title = DD_STR("Alpha Experiments - Alpaca"),
 	                             .size = {1400, 850},
@@ -1320,6 +2211,9 @@ static dd_status app_start(void* ctx, const pf_start* start)
 	                         .name = DD_STR("Markets and research")};
 	a->work.modes.selected = ID_MARKET;
 	a->work.intervals.selected = ID_1DAY;
+	a->work.forms.selected = ID_FORMS_ALL;
+	a->work.economy.value = ID_ECONOMY_FIRST;
+	a->work.positioning.value = ID_POSITIONING_FIRST;
 	a->work.offline.value = a->offline ? 1 : 0;
 	a->side.account_mode.selected = a->account_live ? ID_ACCOUNT_LIVE : ID_ACCOUNT_PAPER;
 	status = ui_window_set_view(w, SLOT_SIDE, &a->side.view, side_heard, a);
@@ -1332,15 +2226,21 @@ static dd_status app_start(void* ctx, const pf_start* start)
 		return status;
 	}
 	a->work.price.minimap = 1;
-	const sys_tasks_config task_config = {.threads = 1, .max_strands = 1};
+	a->work.series.minimap = 1;
+	a->drawn.mode = PA_ALPACA_ACCOUNT;
+	const sys_tasks_config task_config = {.threads = 2, .max_strands = 2};
 	dd_error err;
 	status = sys_tasks_create(&task_config, a->alloc, &a->tasks, &err);
 	if (status == DD_OK)
 	{
-		sys_queue_init(&a->queue, a->tasks, (sys_task_slice){&a->task, 1});
-		a->queues[0] = &a->queue;
+		job* const jobs[] = {&a->data_job, &a->account_job};
 		const sys_strand_options options = {.priority = SYS_PRIORITY_NORMAL};
-		status = sys_strand_start(a->tasks, (sys_queue_list){a->queues, 1}, &options, &a->strand);
+		for (uint32_t i = 0; status == DD_OK && i < 2; ++i)
+		{
+			sys_queue_init(&jobs[i]->queue, a->tasks, (sys_task_slice){&jobs[i]->task, 1});
+			a->queues[i] = &jobs[i]->queue;
+			status = sys_strand_start(a->tasks, (sys_queue_list){&a->queues[i], 1}, &options, &a->strands[i]);
+		}
 	}
 	if (status != DD_OK)
 	{
@@ -1348,21 +2248,15 @@ static dd_status app_start(void* ctx, const pf_start* start)
 		a->tasks = NULL;
 		return status;
 	}
-	label(&a->work.view, ID_INPUT_LABEL, "Symbol");
-	label(&a->work.view, ID_INPUT, a->criteria[PA_ALPACA_MARKET]);
 	show_account_mode(a);
 	show_env_file(a, a->demo || a->offline ? "not read" : "searching");
 	controls(a);
-	if (!a->offline || a->demo)
-	{
-		a->initial_chart = true;
-		start_job(a, true);
-	}
-	else
+	if (a->offline && !a->demo)
 	{
 		label(&a->side.view, ID_ACCOUNT_STATE, "Offline: account data is not cached.");
-		start_job(a, false);
 	}
+	start_account(a);
+	set_mode(a, PA_ALPACA_MARKET);
 	if (a->offscreen)
 	{
 		status = ui_view_timer(&a->work.view, TIMER_SMOKE, 250);
@@ -1384,10 +2278,9 @@ static int check_providers(alpaca_app* a, bool account_only)
 		const char* name;
 		const char* input;
 	} checks[] = {
-		{PA_ALPACA_ACCOUNT, "Alpaca account", ""},
-		{PA_ALPACA_MARKET, "Alpaca market data", NULL},
-		{PA_ALPACA_SEC, "SEC", "BE"},
-		{PA_ALPACA_FRED, "FRED/ALFRED", "DGS10"},
+		{PA_ALPACA_ACCOUNT, "Alpaca account", ""}, {PA_ALPACA_MARKET, "Alpaca market data", NULL},
+		{PA_ALPACA_FILINGS, "SEC", "BE"},          {PA_ALPACA_ECONOMY, "FRED", "DGS10"},
+		{PA_ALPACA_POSITIONING, "CFTC", "13874A"},
 	};
 	job_result* result = dd_alloc(a->alloc, sizeof *result);
 	if (result == NULL)
@@ -1400,25 +2293,26 @@ static int check_providers(alpaca_app* a, bool account_only)
 	               a->account_live ? "Live" : "Paper");
 	pa_out(text);
 	int code = 0;
-	const int64_t now = sys_utc_now() / INT64_C(10000000) - INT64_C(11644473600);
+	job* const j = &a->data_job;
+	j->live = a->account_live;
 	const size_t count = account_only ? 1 : sizeof checks / sizeof checks[0];
 	for (size_t i = 0; i < count; ++i)
 	{
 		memset(result, 0, sizeof *result);
 		dd_status status = DD_OK;
-		const char* input = checks[i].input != NULL ? checks[i].input : a->criteria[PA_ALPACA_MARKET];
+		const char* input = checks[i].input != NULL ? checks[i].input : a->pages[PA_ALPACA_MARKET].query.input;
 		if (checks[i].mode == PA_ALPACA_ACCOUNT)
 		{
-			a->pending.mode = PA_ALPACA_ACCOUNT;
+			j->query.mode = PA_ALPACA_ACCOUNT;
 		}
 		else
 		{
-			status = pa_alpaca_query_set(&a->pending, checks[i].mode, PA_ALPACA_1DAY, dd_string_cstr(input),
+			status = pa_alpaca_query_set(&j->query, checks[i].mode, PA_ALPACA_1DAY, dd_string_cstr(input),
 			                             &result->error);
 		}
 		if (status == DD_OK)
 		{
-			status = fetch_online(a, now, result);
+			status = fetch_online(a, j, unix_now(), result);
 		}
 		if (i == 0)
 		{
@@ -1430,7 +2324,8 @@ static int check_providers(alpaca_app* a, bool account_only)
 		{
 			const dd_string why = dd_status_name(status);
 			(void)snprintf(text, sizeof text, "%s [%.*s]: %s\n", checks[i].name, (int)why.len, (const char*)why.p,
-			               result->error.text);
+			               result->need == NEED_CONTACT ? "this check needs SEC_USER_AGENT in .env"
+			                                            : result->error.text);
 			code = 1;
 		}
 		else if (checks[i].mode == PA_ALPACA_ACCOUNT)
