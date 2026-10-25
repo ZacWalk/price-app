@@ -39,7 +39,7 @@ on another market.
 | `exe\cli.exe` | Import bars, audit features, train/evaluate agents and write experiment artifacts. |
 | `exe\app.exe` | Read-only viewing of bars, positions and equity. Never trains or writes. |
 
-The CLI never links platform-h. Experiments and tests are offline;
+The CLI never links libdesktop. Experiments and tests are offline;
 `cli download` is the only market-data network command.
 
 ## Dependencies
@@ -56,17 +56,17 @@ CMake fetches each library at its exact commit and builds it with the project.
 
 | Library | Commit | Linked into | Purpose | Licence |
 |---|---|---|---|---|
-| [libcmlp](https://github.com/ZacWalk/libcmlp) | `0372c44` | CLI | Multilayer-perceptron math for the DQN agent: binary32 kernels, Adam and checkpoints. | MIT |
-| [libcfindata](https://github.com/ZacWalk/libcfindata) | `d0eed9d` | CLI | Neutral C transport, JSON/CSV, exact numbers and calendar helpers used by app-owned acquisition. | MIT |
-| [spike-db](https://github.com/ZacWalk/spike-db) | `062c01e` | Storage benchmark only | Time-series store compared with SPQB bar files. | MIT |
-| [platform-h](https://github.com/ZacWalk/platform-h) | `9383d73` | Viewer only (Windows) | Win32 window, drawing, text, input and DPI layer. | MIT |
+| [libmlp](https://github.com/ZacWalk/libmlp) | `ec2f266` | CLI | Multilayer-perceptron math for the DQN agent: binary32 kernels, Adam and checkpoints. | MIT |
+| [libfindata](https://github.com/ZacWalk/libfindata) | `0ac9b9e` | CLI | Neutral C transport, JSON/CSV, exact numbers and calendar helpers used by app-owned acquisition. | MIT |
+| [libcandledb](https://github.com/ZacWalk/libcandledb) | `f4b1f3f` | Storage benchmark only | Time-series store compared with SPQB bar files. | MIT |
+| [libdesktop](https://github.com/ZacWalk/libdesktop) | `086bae5` | Viewer only (Windows) | Win32 window, drawing, text, input and DPI layer. | LGPL-2.1-or-later |
 
 ### App-owned acquisition
 
 Binance acquisition lives in [src/binance](src/binance) as the C11
 `binance_acquisition` target, linked by `cli download`, never the viewer.
 It owns the provider URLs, mandatory SHA256 checks, bounded ZIP extraction and
-typed CSV contracts; libcfindata supplies only the shared neutral utilities.
+typed CSV contracts; libfindata supplies only the shared neutral utilities.
 The full provider regression suite and byte-stable fixtures live in
 [tests/binance_tests.c](tests/binance_tests.c) and
 [tests/fixtures/binance](tests/fixtures/binance).
@@ -78,16 +78,18 @@ The full provider regression suite and byte-stable fixtures live in
 | [libarchive](https://www.libarchive.org) | 3.8.8, default features off | App-owned Binance acquisition | Reading downloaded ZIP archives. | BSD-2-Clause (most files) |
 | [OpenSSL](https://www.openssl.org) libcrypto | 3.6.4 | App-owned Binance acquisition | SHA256 verification. | Apache-2.0 |
 | [zlib](https://www.zlib.net) | 1.3.2 | libarchive | Deflate decompression. | Zlib |
-| [libcurl](https://curl.se/libcurl/) | Not used | libcfindata on Linux | HTTPS transfers; Windows uses WinHTTP. | curl |
+| [libcurl](https://curl.se/libcurl/) | Not used | libfindata on Linux | HTTPS transfers; Windows uses WinHTTP. | curl |
 
 On Windows, vcpkg resolves these versions from builtin-baseline `9e44ec0` with
 the static `x64-windows-static-md` triplet; its `vcpkg-cmake*` helper ports are
 build-time only. Linux uses the distribution's libarchive, OpenSSL and libcurl
-development packages at the versions it ships.
+development packages at the versions it ships. OpenSSL stays on vcpkg;
+libarchive is to be fetched at a pinned release instead, as Diffractor fetches
+it, once that recipe is shared rather than application-owned.
 
-Operating-system libraries: the Windows CLI links WinHTTP (through libcfindata)
-and BCrypt (through libcmlp), and the storage benchmark PSAPI. The viewer links
-the Win32 libraries platform-h requires: user32, gdi32, windowscodecs, comctl32,
+Operating-system libraries: the Windows CLI links WinHTTP (through libfindata)
+and BCrypt (through libmlp), and the storage benchmark PSAPI. The viewer links
+the Win32 libraries libdesktop requires: user32, gdi32, windowscodecs, comctl32,
 comdlg32, shell32, shlwapi, ole32, oleaut32, advapi32, wininet, winhttp and
 xaudio2. Linux links libm.
 
@@ -95,7 +97,7 @@ xaudio2. Linux links libm.
 
 | Tool | Version | Role |
 |---|---|---|
-| [dd](https://github.com/ZacWalk/dd) | 0.2.2, `114890d`, vendored | Build, test and project-command driver: [dd.ps1](dd.ps1) and `.dd/`, hash-checked. |
+| [dd](https://github.com/ZacWalk/dd) | 0.2.3, `820efad`, vendored | Build, test and project-command driver: [dd.ps1](dd.ps1) and `.dd/`, hash-checked. |
 | CMake | 3.24+ | Configuration and pinned-source acquisition. |
 | Ninja | Any | Generator for every preset. |
 | MSVC, C++ desktop workload | Visual Studio | Windows C and C++20 compiler. |
@@ -118,13 +120,13 @@ libarchive, OpenSSL and libcurl development packages.
 .\dd.ps1 dep install --non-interactive
 .\dd.ps1 doctor --non-interactive
 .\dd.ps1 build release
-.\dd.ps1 test --label crypto --non-interactive
+.\dd.ps1 test --label price --non-interactive
 ```
 
-The `crypto` label selects the project suites in both Debug and Release,
+The `price` label selects the project suites in both Debug and Release,
 including offscreen-only viewer tests. **Do not use bare `dd test` for unattended
 validation**: upstream dd also runs a desktop GUI smoke. Internal target names
-are `crypto_cli` and `crypto_app`; Debug executables have a `-d` suffix.
+are `price_cli` and `price_app`; Debug executables have a `-d` suffix.
 
 [dd.ps1](dd.ps1) and `.dd/` are immutable upstream bytes; project commands live
 in [dd.psd1](dd.psd1) and [cmake/project-command.ps1](cmake/project-command.ps1).
@@ -141,8 +143,8 @@ local selection, set `$env:CI_VCPKG_ROOT = $env:VCPKG_ROOT` before dd.
 Use fresh CMake caches after changing roots.
 
 To build against a local checkout of a dependency, configure with
-`-DCRYPTO_SOURCE_LIBCMLP=<dir>` or the `LIBCFINDATA`, `SPIKE_DB` or
-`PLATFORM_H` equivalent. The checkout must be clean at the recorded commit.
+`-DPRICE_SOURCE_LIBMLP=<dir>` or the `LIBFINDATA`, `LIBCANDLEDB` or
+`LIBDESKTOP` equivalent. The checkout must be clean at the recorded commit.
 The setting is cached; clear it or use a fresh build tree to return to the
 pinned download. No sibling checkout is selected implicitly. Build trees
 contain `dependency-fingerprint.txt` identifying the sources used.
@@ -157,7 +159,7 @@ failure, unsafe members, byte/row limits and callback errors without live data.
 For a separate Windows ASan run, use an x64 developer terminal:
 
 ```powershell
-cmake --preset windows-debug -B build\x64-windows\binance-asan -DFG_SANITIZE=ON "-DCMAKE_C_FLAGS_DEBUG=/Zi /Od /Ob0" -DCRYPTO_BUILD_VIEWER=OFF -DCRYPTO_BUILD_STORAGE_BENCH=OFF
+cmake --preset windows-debug -B build\x64-windows\binance-asan -DFG_SANITIZE=ON "-DCMAKE_C_FLAGS_DEBUG=/Zi /Od /Ob0" -DPRICE_BUILD_VIEWER=OFF -DPRICE_BUILD_STORAGE_BENCH=OFF
 cmake --build build\x64-windows\binance-asan --target binance_tests
 ctest --test-dir build\x64-windows\binance-asan -R '^binance$' --output-on-failure
 ```
@@ -332,4 +334,15 @@ and documentation belong in commits.
 
 price-app is released under the [MIT License](LICENSE). The vendored dd files,
 external dependencies and market data are covered in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The viewer links libdesktop
+(LGPL-2.1-or-later) statically, so a distributed `app.exe` must let its users
+relink it against a modified libdesktop (LGPL-2.1 section 6); the CLI does not
+link it.
+
+Before distributing the viewer, include libdesktop's notices, licence and
+corresponding source, including changes, plus the application source and
+build instructions or relinkable object files. Record the exact revisions,
+compiler and `/MD` configuration, and verify a build with a modified
+libdesktop. Permit modification for the recipient's own use and reverse
+engineering to debug those modifications. A link to the latest source alone
+is not a relinking package.

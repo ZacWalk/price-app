@@ -1,4 +1,4 @@
-name: Build and test crypto-app
+name: Build and test price-app
 on:
   push:
   pull_request:
@@ -58,12 +58,12 @@ jobs:
             2>&1 | Tee-Object -FilePath (Join-Path $logDirectory 'vcpkg-restore.log')
           if ($LASTEXITCODE -ne 0) { throw "Pinned vcpkg restore failed (exit $LASTEXITCODE)." }
       - name: Build and test Debug and Release (offline fixtures and offscreen viewer)
-        run: pwsh -NoProfile -File dd.ps1 test --label crypto --non-interactive
+        run: pwsh -NoProfile -File dd.ps1 test --label price --non-interactive
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: crypto-app-Windows-diagnostics
+          name: price-app-Windows-diagnostics
           path: |
             tmp/**/dd-logs/*.log
             tmp/**/dd-ctest-*.xml

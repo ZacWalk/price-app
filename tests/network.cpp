@@ -1,4 +1,4 @@
-#include "cmlp_adapter.h"
+#include "mlp_adapter.h"
 
 #include <cmath>
 #include <filesystem>
@@ -61,17 +61,17 @@ int main(int argc, char** argv)
 		rejects([&] { other.copy_from(model); }, "shape mismatch copy");
 
 		int layers[] = {2, 8, 3};
-		cmlp_config reference_config = cmlp_default_config();
+		mlp_config reference_config = mlp_default_config();
 		reference_config.layers = layers; reference_config.layer_count = 3;
-		reference_config.hidden_activation = CMLP_RELU;
-		reference_config.output_activation = CMLP_LINEAR;
-		reference_config.optimizer = CMLP_ADAM;
+		reference_config.hidden_activation = MLP_RELU;
+		reference_config.output_activation = MLP_LINEAR;
+		reference_config.optimizer = MLP_ADAM;
 		reference_config.learning_rate = 1e-3f;
 		reference_config.gradient_clip = 10.0f;
 		reference_config.seed = dqn_network::network_seed(7);
-		cmlp_model* raw = nullptr;
-		require(cmlp_create(&reference_config, &raw) == CMLP_OK, "reference create");
-		std::unique_ptr<cmlp_model, decltype(&cmlp_destroy)> reference(raw, cmlp_destroy);
+		mlp_model* raw = nullptr;
+		require(mlp_create(&reference_config, &raw) == MLP_OK, "reference create");
+		std::unique_ptr<mlp_model, decltype(&mlp_destroy)> reference(raw, mlp_destroy);
 		std::vector<double> batch{0.25, -2, 4, 1}, gradient{100, -500, 800, 1, -300, 2000};
 		std::vector<float> batch32;
 		for (const auto value : batch) batch32.push_back(dqn_network::checked_float(value));
@@ -87,16 +87,16 @@ int main(int argc, char** argv)
 			}
 			model.forward_batch(batch.data(), 2);
 			float output[6];
-			require(cmlp_forward(reference.get(), batch32.data(), 2, output) == CMLP_OK, "reference forward");
+			require(mlp_forward(reference.get(), batch32.data(), 2, output) == MLP_OK, "reference forward");
 			for (int i = 0; i < 6; ++i)
 				require(model.output_row(i / 3)[i % 3] == output[i], "exact C API batch/config parity");
 			model.accumulate_batch(gradient.data(), 2);
-			require(cmlp_backward(reference.get(), gradient32.data(), 2) == CMLP_OK, "reference backward");
+			require(mlp_backward(reference.get(), gradient32.data(), 2) == MLP_OK, "reference backward");
 			model.step();
-			require(cmlp_step(reference.get()) == CMLP_OK, "reference Adam clip10");
+			require(mlp_step(reference.get()) == MLP_OK, "reference Adam clip10");
 			model.scale_learning_rate(0.95);
-			require(cmlp_scale_learning_rate(reference.get(), 0.95f) == CMLP_OK, "reference decay");
-			require(model.learning_rate() == cmlp_learning_rate(reference.get()), "learning rate parity");
+			require(mlp_scale_learning_rate(reference.get(), 0.95f) == MLP_OK, "reference decay");
+			require(model.learning_rate() == mlp_learning_rate(reference.get()), "learning rate parity");
 		}
 		require(model.forward(input) != initial, "weights really update");
 		require(target.forward(input) == initial, "target frozen until sync");

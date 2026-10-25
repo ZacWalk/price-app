@@ -6,11 +6,11 @@ The original price-app code is distributed under the [MIT license](LICENSE),
 copyright 2019-2026 Zac Walker.
 
 The C11 Binance implementation in [src/binance](src/binance) and its synthetic
-regression fixtures were developed in libcfindata by the same copyright holder
+regression fixtures were developed in libfindata (then libcfindata) by the same copyright holder
 and remain MIT licensed as application-owned code.
 
 The vendored `dd.ps1` and `.dd/` files come from
-[ZacWalk/dd v0.2.2](https://github.com/ZacWalk/dd/tree/114890d721907dee64651371947f49dd33dad27c).
+[ZacWalk/dd v0.2.3](https://github.com/ZacWalk/dd/tree/820efad31c73b1db7b2b0d81841b4079c73333b4).
 Their exact revision and SHA-256 fingerprints are recorded in
 [docs/dd-upstream.json](docs/dd-upstream.json).
 
@@ -28,10 +28,10 @@ configured. Their sources are not vendored in this repository.
 
 | Library | Licensing |
 |---|---|
-| [libcmlp](https://github.com/ZacWalk/libcmlp) | MIT |
-| [libcfindata](https://github.com/ZacWalk/libcfindata) | MIT; its [notices](https://github.com/ZacWalk/libcfindata/blob/main/THIRD_PARTY_NOTICES.md) cover its own dependencies |
-| [spike-db](https://github.com/ZacWalk/spike-db) | MIT; storage benchmark only |
-| [platform-h](https://github.com/ZacWalk/platform-h) | MIT; Windows viewer only |
+| [libmlp](https://github.com/ZacWalk/libmlp) | MIT |
+| [libfindata](https://github.com/ZacWalk/libfindata) | MIT; its [notices](https://github.com/ZacWalk/libfindata/blob/main/THIRD_PARTY_NOTICES.md) cover its own dependencies |
+| [libcandledb](https://github.com/ZacWalk/libcandledb) | MIT; storage benchmark only |
+| [libdesktop](https://github.com/ZacWalk/libdesktop) | LGPL-2.1-or-later; Windows viewer only. Linked statically, so a distributed viewer must let its users relink it against a modified libdesktop |
 
 ## External dependencies
 

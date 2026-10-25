@@ -1,24 +1,24 @@
 {
   "schema": 1,
   "dependencies": {
-    "libcmlp": {
-      "url": "https://github.com/ZacWalk/libcmlp.git",
-      "commit": "0372c446461ec648545d9e17a621fdf7a1f4e71d",
+    "libmlp": {
+      "url": "https://github.com/ZacWalk/libmlp.git",
+      "commit": "ec2f26660ace265442bdc5f4abce74fcedc91494",
       "method": "fetchcontent"
     },
-    "libcfindata": {
-      "url": "https://github.com/ZacWalk/libcfindata.git",
-      "commit": "d0eed9d2fd88d58eafcc38b97e3b0fdc44d2e779",
+    "libfindata": {
+      "url": "https://github.com/ZacWalk/libfindata.git",
+      "commit": "0ac9b9e7cd3e2d90f98bb8a92342582763d483a7",
       "method": "fetchcontent"
     },
-    "spike-db": {
-      "url": "https://github.com/ZacWalk/spike-db.git",
-      "commit": "062c01efceaac261e91bf989d511fcd42ab232fd",
+    "libcandledb": {
+      "url": "https://github.com/ZacWalk/libcandledb.git",
+      "commit": "f4b1f3f7b19d5e2d6213f42ffbe6215ca28015e3",
       "method": "fetchcontent"
     },
-    "platform-h": {
-      "url": "https://github.com/ZacWalk/platform-h.git",
-      "commit": "9383d73592d16bbb275913c15b96d5f6e907e1f4",
+    "libdesktop": {
+      "url": "https://github.com/ZacWalk/libdesktop.git",
+      "commit": "086bae5da750bfda946b2cbf3e131896a20c94e0",
       "method": "fetchcontent"
     }
   }

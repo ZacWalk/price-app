@@ -7,7 +7,7 @@ $null = New-Item -ItemType Directory -Force $scratch
 $env:TEMP = $scratch; $env:TMP = $scratch; $env:TMPDIR = $scratch
 $upstream = Get-Content docs/dd-upstream.json -Raw | ConvertFrom-Json -AsHashtable
 $checks = 0
-if ($upstream.version -ne '0.2.2' -or $upstream.revision -ne '114890d721907dee64651371947f49dd33dad27c') {
+if ($upstream.version -ne '0.2.3' -or $upstream.revision -ne '820efad31c73b1db7b2b0d81841b4079c73333b4') {
     throw 'Unexpected dd revision'
 }
 foreach ($name in $upstream.files.Keys) {
@@ -23,7 +23,7 @@ foreach ($arguments in @(
     if ($LASTEXITCODE -ne 0 -or -not $json.ok) { throw "dd failed: $arguments" }
     if ($arguments[0] -eq 'dep') {
         $checks++
-        if (($json.data | ConvertTo-Json -Depth 20) -notmatch 'libcmlp') { throw 'dd dependency declaration hidden' }
+        if (($json.data | ConvertTo-Json -Depth 20) -notmatch 'libmlp') { throw 'dd dependency declaration hidden' }
     }
 }
 if ($IsWindows) {
@@ -85,9 +85,9 @@ if ((Get-Content src/download.cpp -Raw) -notmatch 'fg_binance_download' -or
 }
 $cmake = Get-Content CMakeLists.txt -Raw
 foreach ($contract in @('add_library(binance_acquisition STATIC src/binance/fg_binance.c)',
-    'target_link_libraries(binance_acquisition PUBLIC cfindata PRIVATE LibArchive::LibArchive OpenSSL::Crypto)',
-    'target_link_libraries(crypto_cli PRIVATE crypto_core binance_acquisition)',
-    'target_link_libraries(download_offline_probe PRIVATE crypto_core binance_acquisition)',
+    'target_link_libraries(binance_acquisition PUBLIC findata PRIVATE LibArchive::LibArchive OpenSSL::Crypto)',
+    'target_link_libraries(price_cli PRIVATE price_core binance_acquisition)',
+    'target_link_libraries(download_offline_probe PRIVATE price_core binance_acquisition)',
     'NAME binance COMMAND binance_tests')) {
     $checks++
     if (-not $cmake.Contains($contract)) { throw "App-owned Binance contract missing: $contract" }
@@ -135,7 +135,7 @@ foreach ($required in @('  push:', '  pull_request:', '  workflow_dispatch:', 'c
     'actions/checkout@v5', 'persist-credentials: false', 'windows-latest',
     '"VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT", "CI_VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT"',
     'dd.ps1 dep install --non-interactive', 'dd.ps1 doctor --non-interactive',
-    'dd.ps1 test --label crypto --non-interactive', 'if: failure()',
+    'dd.ps1 test --label price --non-interactive', 'if: failure()',
     'tmp/**/dd-ctest-*.xml', 'build/**/Testing/Temporary/*.log')) {
     $checks++
     if (-not $workflow.Contains($required)) { throw "CI contract missing: $required" }
@@ -145,7 +145,7 @@ $mainCheckout = [regex]::Match($workflow, '(?ms)^      - uses: actions/checkout@
 $checks++
 if (-not $mainCheckout.Contains('persist-credentials: false') -or
     [regex]::Matches($workflow, '(?m)^\s+(?:- )?uses: actions/checkout@v5\s*$').Count -ne 1 -or
-    $workflow -match '\bsecrets\b|ssh-key|CRYPTO_SOURCE_|ZacWalk/libcfindata|pull_request_target|continue-on-error|(?m)^\s+token:') {
+    $workflow -match '\bsecrets\b|ssh-key|PRICE_SOURCE_|ZacWalk/libfindata|pull_request_target|continue-on-error|(?m)^\s+token:') {
     throw 'CI must check out only this repository, without secrets or persisted credentials'
 }
 $artifactPaths = [regex]::Match($workflow, '(?m)^          path: \|\r?\n((?:            [^\r\n]+\r?\n)+)').Groups[1].Value.Trim() -split '\r?\n' |
@@ -157,7 +157,7 @@ if (Compare-Object ($artifactPaths | Sort-Object) ($allowedArtifacts | Sort-Obje
     throw 'CI artifacts must contain only approved diagnostics'
 }
 $checks++
-if ($acquisition -match '\$ENV\{CRYPTO_SOURCE_') {
+if ($acquisition -match '\$ENV\{PRICE_SOURCE_') {
     throw 'Dependency source overrides must be explicit CMake values, never seeded from the environment'
 }
 $restore = [regex]::Match($workflow, '(?ms)^      - name: Restore pinned Windows acquisition dependencies\r?\n.*?(?=^      - |\z)').Value
@@ -178,14 +178,14 @@ foreach ($required in @('timeout-minutes: 30', '& (Join-Path $env:VCPKG_ROOT ''v
 }
 $checks++
 if ([regex]::Match($restore, '--triplet=([a-z0-9-]+)').Groups[1].Value -cne $windows.cacheVariables.VCPKG_TARGET_TRIPLET -or
-    $workflow.IndexOf('Restore pinned Windows acquisition dependencies') -gt $workflow.IndexOf('dd.ps1 test --label crypto --non-interactive') -or
+    $workflow.IndexOf('Restore pinned Windows acquisition dependencies') -gt $workflow.IndexOf('dd.ps1 test --label price --non-interactive') -or
     $restore.IndexOf('fetch --no-tags') -gt $restore.IndexOf('cat-file -e') -or
     $restore.IndexOf('cat-file -e') -gt $restore.IndexOf("'vcpkg.exe') install") -or
     $restore -match '--keep-going|cat-file -p|(?m)& git[^\r\n]*\s(pull|checkout|reset)\b') {
     throw 'The pinned vcpkg restore must complete before dd builds either configuration'
 }
 $checks++
-if ($workflow -match 'ubuntu-|macos-|dd\.ps1 test(?! --label crypto --non-interactive)|--show') {
+if ($workflow -match 'ubuntu-|macos-|dd\.ps1 test(?! --label price --non-interactive)|--show') {
     throw 'App CI must remain Windows-only, offscreen and diagnostics-only'
 }
 $badge = 'https://github.com/ZacWalk/price-app/actions/workflows/ci.yml'

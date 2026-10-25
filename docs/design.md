@@ -24,12 +24,12 @@ from ETHUSDT/BTCUSDT perpetuals.
 | [experiments](../src/experiment.h) | Walk-forward windows, baselines, controls and artifacts. |
 | [patterns](../src/patterns.h) | Bucket studies with permutation and persistence/cost screens. |
 
-libcmlp owns neural math; libcfindata owns neutral transport/parsing utilities;
+libmlp owns neural math; libfindata owns neutral transport/parsing utilities;
 the application's C11 `binance_acquisition` target owns Binance acquisition;
-spike-db is used only by
-the storage comparison; platform-h belongs only to the viewer. Full revisions
+libcandledb is used only by
+the storage comparison; libdesktop belongs only to the viewer. Full revisions
 are recorded in [the dependency manifest](../cmake/dd-dependencies.json).
-The CLI never links platform-h, and Linux does not configure it.
+The CLI never links libdesktop, and Linux does not configure it.
 
 The viewer never trains, evaluates or writes. Opening a result cannot change
 it. All market acquisition is explicit through `cli download`; experiments,
@@ -96,7 +96,7 @@ symbol and interval. Changing only the calendar or currency changes identity.
 
 **SPQB v1** is the Binance reproduction format. Its bytes, hashing,
 twenty-feature profile and recorded experiment semantics are retained.
-No file is automatically migrated or overwritten. The spike-db comparison is
+No file is automatically migrated or overwritten. The libcandledb comparison is
 v1-only and rejects v2 rather than discarding its metadata.
 
 ### 2.3 Binance data
@@ -117,7 +117,7 @@ that they satisfy that modelling contract.
 
 The app-owned [Binance provider](../src/binance/fg_binance.h) downloads ZIPs and
 mandatory SHA256 sidecars and validates archive members/limits/CSV schemas.
-It uses public libcfindata transport/parsing/date helpers, OpenSSL for digest
+It uses public libfindata transport/parsing/date helpers, OpenSSL for digest
 verification and libarchive for bounded in-memory extraction. The application
 then publishes under per-destination OS locks.
 Explicit fixtures never fall back to the network. Missing checksums fail even
@@ -221,11 +221,14 @@ is justified. Seeds are trained side by side; seed 0 is the fixed saved-policy
 choice, not a seed selected on test performance.
 
 Features, rewards, replay and metrics are binary64. The DQN uses a move-only
-libcmlp adapter with finite/range/underflow-checked binary32 conversions.
+libmlp adapter with finite/range/underflow-checked binary32 conversions.
 Its contract is `cmlp-f32-scalar-he-splitmix64-v1`: scalar kernels, He/Xavier
 initialisation, deterministic nonzero seed mapping and Adam with global norm
-clip 10. CMLP checkpoints retain optimiser state. SPQN checkpoints and
-incompatible library revisions are explicitly rejected.
+clip 10. libmlp checkpoints retain optimiser state. SPQN checkpoints and
+incompatible library revisions are explicitly rejected. Run manifests record
+the contract with `dqn_model_format=CMLP-v1-binary32` and `libcmlp_revision`;
+these keep the library's former name, libcmlp, on purpose, so existing runs
+still read back.
 
 ## 5. Evaluation
 
@@ -336,7 +339,7 @@ recompute them.
 
 ## 8. Viewer
 
-The platform-h viewer draws price, position bands, equity and an overview strip.
+The libdesktop viewer draws price, position bands, equity and an overview strip.
 Drag to pan, wheel to zoom, shift-wheel to scroll, and use the mini-map or
 Home/End/arrow keys to navigate. It uses per-monitor DPI and a cached bitmap
 overview, with no direct Win32 calls.
@@ -352,7 +355,7 @@ Use the immutable dd driver and [README quickstart](../README.md#build-and-test)
 Project build/command declarations live outside the upstream runtime. Release
 keeps `/fp:precise` and `/arch:AVX2`; there is no nondeterministic RNG path.
 
-`.\dd.ps1 test --label crypto --non-interactive` builds and tests both
+`.\dd.ps1 test --label price --non-interactive` builds and tests both
 configurations. Windows has ten suites: network, market contract, generic
 predictor, publication, acquisition, legacy agents/causality, dd adoption,
 storage and two offscreen viewer suites. Linux has the eight non-viewer suites.

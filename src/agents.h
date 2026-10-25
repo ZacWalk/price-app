@@ -6,7 +6,7 @@
 
 #include "common.h"
 #include "env.h"
-#include "cmlp_adapter.h"
+#include "mlp_adapter.h"
 
 class agent
 {

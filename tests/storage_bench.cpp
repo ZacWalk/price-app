@@ -1,5 +1,5 @@
 #include "bars.h"
-#include <spike_db.h>
+#include <candledb.h>
 
 #include <chrono>
 #include <cstring>
@@ -19,9 +19,9 @@
 
 namespace fs = std::filesystem;
 using clock_type = std::chrono::steady_clock;
-void check(SpikeDB_Status status)
+void check(CandleDB_Status status)
 {
-	if (status != SPIKEDB_OK) throw std::runtime_error("spike-db status " + std::to_string(status));
+	if (status != CANDLEDB_OK) throw std::runtime_error("libcandledb status " + std::to_string(status));
 }
 double elapsed(clock_type::time_point start)
 {
@@ -39,12 +39,12 @@ uint64_t peak_rss()
 	return static_cast<uint64_t>(info.ru_maxrss) * 1024;
 #endif
 }
-using database = std::unique_ptr<SpikeDB, decltype(&spike_db_close)>;
+using database = std::unique_ptr<CandleDB, decltype(&candledb_close)>;
 database open(const fs::path& path, uint32_t cache, uint32_t flags)
 {
-	SpikeDB* raw = nullptr;
-	check(spike_db_open(&raw, path.string().c_str(), cache, flags));
-	return database(raw, spike_db_close);
+	CandleDB* raw = nullptr;
+	check(candledb_open(&raw, path.string().c_str(), cache, flags));
+	return database(raw, candledb_close);
 }
 
 int main(int argc, char** argv)
@@ -89,18 +89,18 @@ int main(int argc, char** argv)
 			const double spqb_ms = elapsed(start);
 			start = clock_type::now();
 			auto db = open(spike, 64, 0);
-			std::unique_ptr<SpikeDB_Batch, decltype(&spike_db_batch_destroy)> batch(spike_db_batch_create(), spike_db_batch_destroy);
+			std::unique_ptr<CandleDB_Batch, decltype(&candledb_batch_destroy)> batch(candledb_batch_create(), candledb_batch_destroy);
 			if (!batch) throw std::bad_alloc();
-			check(spike_db_batch_put_meta(batch.get(), "symbol", series.symbol.data(), series.symbol.size()));
-			check(spike_db_batch_put_meta(batch.get(), "interval_ms", &series.interval_ms, sizeof series.interval_ms));
+			check(candledb_batch_put_meta(batch.get(), "symbol", series.symbol.data(), series.symbol.size()));
+			check(candledb_batch_put_meta(batch.get(), "interval_ms", &series.interval_ms, sizeof series.interval_ms));
 			for (size_t i = 0; i < series.size(); ++i)
 			{
 				const bar& b = series.bars[i];
-				check(spike_db_batch_put(batch.get(), 1, b.time, reinterpret_cast<const char*>(&b) + 8, sizeof(bar) - 8));
+				check(candledb_batch_put(batch.get(), 1, b.time, reinterpret_cast<const char*>(&b) + 8, sizeof(bar) - 8));
 				if ((i + 1) % 32768 == 0 || i + 1 == series.size())
 				{
-					check(spike_db_write(db.get(), batch.get()));
-					spike_db_batch_clear(batch.get());
+					check(candledb_write(db.get(), batch.get()));
+					candledb_batch_clear(batch.get());
 				}
 			}
 			db.reset();
@@ -150,15 +150,15 @@ int main(int argc, char** argv)
 		}
 		else if (format == "spike")
 		{
-			auto db = open(spike, cache, SPIKEDB_OPEN_READONLY);
+			auto db = open(spike, cache, CANDLEDB_OPEN_READONLY);
 			uint64_t expected = 0;
-			check(spike_db_count(db.get(), 1, &expected));
+			check(candledb_count(db.get(), 1, &expected));
 			if (materialize) collected.reserve(static_cast<size_t>(expected));
-			std::unique_ptr<SpikeDB_Iter, decltype(&spike_db_iter_close)> it(spike_db_scan(db.get(), 1, 0, UINT64_MAX), spike_db_iter_close);
+			std::unique_ptr<CandleDB_Iter, decltype(&candledb_iter_close)> it(candledb_scan(db.get(), 1, 0, UINT64_MAX), candledb_iter_close);
 			if (!it) throw std::runtime_error("spike scan failed");
-			SpikeDB_Rec records[1024];
+			CandleDB_Rec records[1024];
 			size_t seen = 0, n = 0;
-			while ((n = spike_db_iter_next_batch(it.get(), records, 1024)) != 0)
+			while ((n = candledb_iter_next_batch(it.get(), records, 1024)) != 0)
 				for (size_t i = 0; i < n; ++i)
 				{
 					if (records[i].len != sizeof(bar) - 8 || records[i].seq != 0)

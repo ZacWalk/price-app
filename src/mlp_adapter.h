@@ -4,9 +4,10 @@
 #include <string>
 #include <vector>
 
-#include <cmlp.h>
+#include <mlp.h>
 #include "common.h"
 
+// Run manifests record this; it keeps the library's former name, libcmlp, on purpose.
 inline constexpr const char* DQN_NUMERICS = "cmlp-f32-scalar-he-splitmix64-v1";
 
 // The experiment remains binary64. Only network I/O crosses this checked boundary.
@@ -37,8 +38,8 @@ public:
 	static float checked_float(xfloat value);
 
 private:
-	struct deleter { void operator()(cmlp_model* value) const { cmlp_destroy(value); } };
-	std::unique_ptr<cmlp_model, deleter> model_;
+	struct deleter { void operator()(mlp_model* value) const { mlp_destroy(value); } };
+	std::unique_ptr<mlp_model, deleter> model_;
 	std::vector<float> inputs_, outputs_, gradients_;
 	std::vector<xfloat> result_;
 	int samples_ = 0;
