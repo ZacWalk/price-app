@@ -1,6 +1,6 @@
 # Third-party notices
 
-## Project code and vendored dd
+## Project code
 
 The original price-app code is distributed under the [MIT license](LICENSE),
 copyright 2019-2026 Zac Walker.
@@ -8,17 +8,6 @@ copyright 2019-2026 Zac Walker.
 The C11 Binance implementation in [src/binance](src/binance) and its synthetic
 regression fixtures were developed in libfindata (then libcfindata) by the same copyright holder
 and remain MIT licensed as application-owned code.
-
-The vendored `dd.ps1` and `.dd/` files come from
-[ZacWalk/dd v0.2.3](https://github.com/ZacWalk/dd/tree/820efad31c73b1db7b2b0d81841b4079c73333b4).
-Their exact revision and SHA-256 fingerprints are recorded in
-[docs/dd-upstream.json](docs/dd-upstream.json).
-
-That upstream revision does not include a license file. Zac Walker, as the
-copyright holder, expressly grants the MIT license in this repository to these
-vendored dd files as well. This grant covers the included copies; it does not
-claim to change the licensing of other upstream revisions. The vendored bytes
-remain unchanged.
 
 ## Pinned source libraries
 
@@ -28,32 +17,27 @@ configured. Their sources are not vendored in this repository.
 
 | Library | Licensing |
 |---|---|
-| [libmlp](https://github.com/ZacWalk/libmlp) | MIT |
+| [libnncpu](https://github.com/ZacWalk/libnncpu) | MIT; its mlp library alone is built and linked into the CLI |
 | [libfindata](https://github.com/ZacWalk/libfindata) | MIT; its [notices](https://github.com/ZacWalk/libfindata/blob/main/THIRD_PARTY_NOTICES.md) cover its own dependencies |
 | [libcandledb](https://github.com/ZacWalk/libcandledb) | MIT; storage benchmark only |
-| [libdesktop](https://github.com/ZacWalk/libdesktop) | LGPL-2.1-or-later; Windows viewer only. Linked statically, so a distributed viewer must let its users relink it against a modified libdesktop |
+| [libdesktop](https://github.com/ZacWalk/libdesktop) | Mozilla Public License 2.0; viewer only. Anyone distributing the viewer must tell its recipients where to get libdesktop's source code, including any changes made to it. It builds RapidJSON in, and SDL3 on Linux, each under its own licence |
 
 ## External dependencies
 
-External packages are not relicensed under price-app's MIT license. CMake
-finds them through vcpkg on Windows or system packages on Linux; their sources
-and installed package trees are not vendored in this repository.
+External code is not relicensed under price-app's MIT license, and its sources
+are not vendored in this repository.
 
 | Dependency | Licensing |
 |---|---|
-| [libarchive](https://github.com/libarchive/libarchive/blob/master/COPYING) | BSD-style terms, including two-clause and three-clause notices and file-specific terms |
-| [OpenSSL](https://www.openssl.org/source/license.html) | OpenSSL 3.x uses Apache-2.0; retain the notices for the actual version supplied by the build |
-| [libcurl](https://curl.se/docs/copyright.html) | curl's permissive copyright and permission notice; used by the Linux transport |
-| [zlib](https://zlib.net/zlib_license.html) | zlib license; a dependency of the pinned Windows libarchive build |
+| [zlib](https://zlib.net/zlib_license.html) 1.4 | zlib license; fetched as its release archive at a pinned SHA-256 and linked statically into the CLI |
+| [OpenSSL](https://www.openssl.org/source/license.html) libcrypto | Apache-2.0 (OpenSSL 3.x); Linux only, the distribution's shared library, for SHA-256. Windows uses its own BCrypt |
+| [libcurl](https://curl.se/docs/copyright.html) | curl's permissive copyright and permission notice; the distribution's shared library, used by libfindata's Linux transport. Windows uses WinHTTP |
 
-Dependencies can have additional transitive dependencies depending on the
-platform and selected package features. When distributing binaries, include
-the license texts and notices required by every bundled dependency, not just
-this summary. This is especially relevant to the Windows CLI's statically
-linked dependencies. vcpkg supplies package notices under
-`vcpkg_installed/<triplet>/share/<package>/copyright`; system packages provide
-their own copyright files. Windows system libraries remain subject to the
-applicable Microsoft terms.
+When distributing binaries, include the license texts and notices required by
+every bundled dependency, not just this summary: zlib's notice for the CLI, and
+libdesktop's terms for the viewer. Distribution packages provide their own
+copyright files. Windows system libraries remain subject to the applicable
+Microsoft terms.
 
 ## Market data
 

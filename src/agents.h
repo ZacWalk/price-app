@@ -17,7 +17,9 @@ public:
 	virtual int act(const std::vector<xfloat>& state, bool greedy) = 0;
 
 	virtual void observe(const std::vector<xfloat>& /*state*/, int /*action*/, xfloat /*reward*/,
-		const std::vector<xfloat>& /*next*/, bool /*done*/) {}
+	                     const std::vector<xfloat>& /*next*/, bool /*done*/)
+	{
+	}
 
 	virtual void begin_episode() {}
 	virtual void end_epoch() {}
@@ -45,8 +47,7 @@ private:
 class random_agent final : public agent
 {
 public:
-	random_agent(const xfloat flip_probability, const uint64_t seed)
-		: flip_(flip_probability), rng_(seed) {}
+	random_agent(const xfloat flip_probability, const uint64_t seed) : flip_(flip_probability), rng_(seed) {}
 
 	std::string name() const override { return "random"; }
 	int act(const std::vector<xfloat>& state, bool greedy) override;
@@ -62,7 +63,9 @@ private:
 class crossover_agent final : public agent
 {
 public:
-	crossover_agent(const xfloat threshold, const int trend_column) : threshold_(threshold), trend_column_(trend_column) {}
+	crossover_agent(const xfloat threshold, const int trend_column) : threshold_(threshold), trend_column_(trend_column)
+	{
+	}
 
 	std::string name() const override { return "crossover"; }
 	int act(const std::vector<xfloat>& state, bool greedy) override;
@@ -106,8 +109,8 @@ public:
 
 	std::string name() const override { return "qtable"; }
 	int act(const std::vector<xfloat>& state, bool greedy) override;
-	void observe(const std::vector<xfloat>& state, int action, xfloat reward,
-		const std::vector<xfloat>& next, bool done) override;
+	void observe(const std::vector<xfloat>& state, int action, xfloat reward, const std::vector<xfloat>& next,
+	             bool done) override;
 
 	bool learns() const override { return true; }
 	xfloat exploration() const override;
@@ -133,14 +136,14 @@ private:
 
 struct dqn_config
 {
-	std::vector<int> hidden = { 64, 64 };
+	std::vector<int> hidden = {64, 64};
 	xfloat learning_rate = 3e-4;
-	xfloat lr_decay = 1.0;           // applied after each training epoch; 1.0 is off
+	xfloat lr_decay = 1.0; // applied after each training epoch; 1.0 is off
 	xfloat discount = 0.99;
 	xfloat epsilon_start = 1.0;
 	xfloat epsilon_end = 0.05;
 	int64_t epsilon_decay_steps = 200000;
-	xfloat reward_scale = 10000.0;   // rewards become basis points, so Q is O(1)
+	xfloat reward_scale = 10000.0; // rewards become basis points, so Q is O(1)
 	int replay_capacity = 200000;
 	int replay_warmup = 5000;
 	int batch_size = 32;
@@ -160,8 +163,8 @@ public:
 
 	std::string name() const override { return "dqn"; }
 	int act(const std::vector<xfloat>& state, bool greedy) override;
-	void observe(const std::vector<xfloat>& state, int action, xfloat reward,
-		const std::vector<xfloat>& next, bool done) override;
+	void observe(const std::vector<xfloat>& state, int action, xfloat reward, const std::vector<xfloat>& next,
+	             bool done) override;
 
 	void end_epoch() override;
 	bool learns() const override { return true; }
@@ -214,5 +217,5 @@ private:
 	std::vector<agent*> members_;
 };
 
-std::unique_ptr<agent> make_agent(const std::string& name, const feature_matrix& features,
-	const dqn_config& dqn, const tabular_config& tabular, uint64_t seed);
+std::unique_ptr<agent> make_agent(const std::string& name, const feature_matrix& features, const dqn_config& dqn,
+                                  const tabular_config& tabular, uint64_t seed);

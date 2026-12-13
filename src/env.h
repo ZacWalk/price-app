@@ -9,14 +9,20 @@
 constexpr int ACTION_COUNT = 3;
 
 // 0 short, 1 flat, 2 long.
-inline int action_to_position(const int action) { return action - 1; }
-inline int position_to_action(const int position) { return position + 1; }
+inline int action_to_position(const int action)
+{
+	return action - 1;
+}
+inline int position_to_action(const int position)
+{
+	return position + 1;
+}
 
 const char* action_name(int action);
 
 struct env_config
 {
-	xfloat cost_bps = 5.0;   // round trip, so one-way is half of this
+	xfloat cost_bps = 5.0;      // round trip, so one-way is half of this
 	xfloat slippage_bps = 0.0;  // one-way, on top of cost; a fill is never at the close
 	xfloat cost_activity = 0.0; // >0 scales cost by how thin the bar is, 1 is inverse-proportional
 	xfloat hold_penalty = 0.0;
@@ -57,8 +63,8 @@ private:
 	const feature_matrix& features_;
 	env_config config_;
 
-	std::vector<xfloat> returns_;   // log(close[t+1] / close[t])
-	std::vector<xfloat> atr_;       // trailing, for scaling unrealised pnl
+	std::vector<xfloat> returns_;    // log(close[t+1] / close[t])
+	std::vector<xfloat> atr_;        // trailing, for scaling unrealised pnl
 	std::vector<xfloat> cost_scale_; // per bar, 1.0 unless cost_activity is set
 	const std::vector<xfloat>* override_ = nullptr;
 

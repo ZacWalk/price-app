@@ -6,9 +6,9 @@
 
 namespace
 {
-	constexpr xfloat TREND_EDGES[] = { -1.0, -0.3, 0.3, 1.0 };
-	constexpr xfloat RETURN_EDGES[] = { -1.0, -0.3, 0.3, 1.0 };
-	constexpr xfloat VOL_EDGES[] = { -0.3, 0.3 };
+	constexpr xfloat TREND_EDGES[] = {-1.0, -0.3, 0.3, 1.0};
+	constexpr xfloat RETURN_EDGES[] = {-1.0, -0.3, 0.3, 1.0};
+	constexpr xfloat VOL_EDGES[] = {-0.3, 0.3};
 
 	int bucket(const xfloat value, const xfloat* edges, const int count)
 	{
@@ -38,7 +38,7 @@ namespace
 	}
 }
 
-int random_agent::act(const std::vector<xfloat>& state, bool)
+int random_agent::act(const std::vector<xfloat>& /*state*/, bool)
 {
 	if (rng_.uniform() < flip_)
 	{
@@ -70,21 +70,18 @@ int breakout_agent::act(const std::vector<xfloat>& state, bool)
 	return position_to_action(0);
 }
 
-tabular_q_agent::tabular_q_agent(const tabular_config& config, const feature_matrix& features, const uint64_t seed)
-	: config_(config)
-	, feature_columns_(features.columns)
-	, trend_column_(features.column("trend_fast"))
-	, return_column_(features.column("ret_60"))
-	, volatility_column_(features.column("vol_ratio"))
-	, rng_(seed)
+tabular_q_agent::tabular_q_agent(const tabular_config& config, const feature_matrix& features, const uint64_t seed) :
+	config_(config), feature_columns_(features.columns), trend_column_(features.column("trend_fast")),
+	return_column_(features.column("ret_60")), volatility_column_(features.column("vol_ratio")), rng_(seed)
 {
 	// A rate outside (0, 1] or a discount above 1 diverges or freezes the table
 	// instead of training it.
 	require(config.learning_rate > 0.0 && config.learning_rate <= 1.0, "Q-table", "--q-lr must be in (0, 1]");
 	require(config.discount >= 0.0 && config.discount <= 1.0, "Q-table", "--gamma must be in [0, 1]");
 	require(valid_exploration(config.epsilon_start, config.epsilon_end, config.epsilon_decay_steps), "Q-table",
-		"--epsilon-decay must be at least 0");
-	require(config.reward_scale > 0.0 && std::isfinite(config.reward_scale), "Q-table", "the reward scale must be positive");
+	        "--epsilon-decay must be at least 0");
+	require(config.reward_scale > 0.0 && std::isfinite(config.reward_scale), "Q-table",
+	        "the reward scale must be positive");
 	const int states = 5 * 5 * 3 * 3;
 	q_.assign(static_cast<size_t>(states) * ACTION_COUNT, 0.0);
 	visits_.assign(states, 0);
@@ -104,7 +101,8 @@ int tabular_q_agent::best_action(const int index) const
 {
 	const xfloat* q = &q_[static_cast<size_t>(index) * ACTION_COUNT];
 	int best = 0;
-	for (int a = 1; a < ACTION_COUNT; a += 1) if (q[a] > q[best]) best = a;
+	for (int a = 1; a < ACTION_COUNT; a += 1)
+		if (q[a] > q[best]) best = a;
 	return best;
 }
 
@@ -121,7 +119,7 @@ int tabular_q_agent::act(const std::vector<xfloat>& state, const bool greedy)
 }
 
 void tabular_q_agent::observe(const std::vector<xfloat>& state, const int action, const xfloat reward,
-	const std::vector<xfloat>& next, const bool done)
+                              const std::vector<xfloat>& next, const bool done)
 {
 	const int index = discretise(state);
 	const int next_index = discretise(next);
@@ -129,7 +127,9 @@ void tabular_q_agent::observe(const std::vector<xfloat>& state, const int action
 	visits_[index] += 1;
 	steps_ += 1;
 
-	const xfloat bootstrap = done ? 0.0 : config_.discount * q_[static_cast<size_t>(next_index) * ACTION_COUNT + best_action(next_index)];
+	const xfloat bootstrap = done ? 0.0
+	                              : config_.discount *
+	                                    q_[static_cast<size_t>(next_index) * ACTION_COUNT + best_action(next_index)];
 	const xfloat target = reward * config_.reward_scale + bootstrap;
 	xfloat& value = q_[static_cast<size_t>(index) * ACTION_COUNT + action];
 	const xfloat error = target - value;
@@ -141,7 +141,8 @@ void tabular_q_agent::observe(const std::vector<xfloat>& state, const int action
 int tabular_q_agent::visited_states() const
 {
 	int count = 0;
-	for (const int32_t v : visits_) if (v > 0) count += 1;
+	for (const int32_t v : visits_)
+		if (v > 0) count += 1;
 	return count;
 }
 
@@ -154,18 +155,15 @@ bool tabular_q_agent::save(const std::string& path) const
 	for (size_t s = 0; s < visits_.size(); s += 1)
 	{
 		const xfloat* q = &q_[s * ACTION_COUNT];
-		file << s << ',' << visits_[s] << ','
-			<< q[0] << ',' << q[1] << ',' << q[2] << ','
-			<< action_name(best_action(static_cast<int>(s))) << '\n';
+		file << s << ',' << visits_[s] << ',' << q[0] << ',' << q[1] << ',' << q[2] << ','
+			 << action_name(best_action(static_cast<int>(s))) << '\n';
 	}
 
 	return true;
 }
 
-dqn_agent::dqn_agent(const dqn_config& config, const int state_size, const uint64_t seed)
-	: config_(config)
-	, state_size_(state_size)
-	, rng_(seed)
+dqn_agent::dqn_agent(const dqn_config& config, const int state_size, const uint64_t seed) :
+	config_(config), state_size_(state_size), rng_(seed)
 {
 	require(config.batch_size > 0, "DQN", "--batch must be at least 1");
 	require(config.target_sync > 0, "DQN", "--target-sync must be at least 1");
@@ -173,10 +171,11 @@ dqn_agent::dqn_agent(const dqn_config& config, const int state_size, const uint6
 	require(std::isfinite(config.lr_decay) && config.lr_decay > 0, "DQN", "--lr-decay must be positive");
 	require(config.discount >= 0 && config.discount <= 1, "DQN", "--gamma must be in [0, 1]");
 	require(valid_exploration(config.epsilon_start, config.epsilon_end, config.epsilon_decay_steps), "DQN",
-		"--epsilon-decay must be at least 0");
+	        "--epsilon-decay must be at least 0");
 	require(config.switch_margin >= 0, "DQN", "--switch-margin must be at least 0");
 	require(state_size > 0 && config.replay_capacity > 0 && config.replay_warmup > 0 &&
-		config.replay_warmup <= config.replay_capacity && config.train_every > 0, "DQN", "bad replay settings");
+	            config.replay_warmup <= config.replay_capacity && config.train_every > 0,
+	        "DQN", "bad replay settings");
 	std::vector<int> sizes;
 	sizes.push_back(state_size);
 	for (const int h : config_.hidden) sizes.push_back(h);
@@ -205,7 +204,8 @@ dqn_agent::dqn_agent(const dqn_config& config, const int state_size, const uint6
 int dqn_agent::argmax(const xfloat* q) const
 {
 	int best = 0;
-	for (int a = 1; a < ACTION_COUNT; a += 1) if (q[a] > q[best]) best = a;
+	for (int a = 1; a < ACTION_COUNT; a += 1)
+		if (q[a] > q[best]) best = a;
 	return best;
 }
 
@@ -235,7 +235,7 @@ int dqn_agent::act(const std::vector<xfloat>& state, const bool greedy)
 }
 
 void dqn_agent::observe(const std::vector<xfloat>& state, const int action, const xfloat reward,
-	const std::vector<xfloat>& next, const bool done)
+                        const std::vector<xfloat>& next, const bool done)
 {
 	const size_t base = static_cast<size_t>(cursor_) * state_size_;
 	std::copy(state.begin(), state.end(), states_.begin() + base);
@@ -265,8 +265,10 @@ void dqn_agent::train_batch()
 
 		const size_t src = static_cast<size_t>(i) * width;
 		const size_t dst = static_cast<size_t>(b) * width;
-		std::copy_n(states_.begin() + static_cast<ptrdiff_t>(src), width, batch_states_.begin() + static_cast<ptrdiff_t>(dst));
-		std::copy_n(next_states_.begin() + static_cast<ptrdiff_t>(src), width, batch_next_.begin() + static_cast<ptrdiff_t>(dst));
+		std::copy_n(states_.begin() + static_cast<ptrdiff_t>(src), width,
+		            batch_states_.begin() + static_cast<ptrdiff_t>(dst));
+		std::copy_n(next_states_.begin() + static_cast<ptrdiff_t>(src), width,
+		            batch_next_.begin() + static_cast<ptrdiff_t>(dst));
 	}
 
 	// Double DQN: the online net picks the action, the target net scores it.
@@ -309,10 +311,12 @@ int ensemble_agent::act(const std::vector<xfloat>& state, const bool greedy)
 	for (agent* member : members_) votes[member->act(state, greedy)] += 1;
 
 	int best = 0;
-	for (int a = 1; a < ACTION_COUNT; a += 1) if (votes[a] > votes[best]) best = a;
+	for (int a = 1; a < ACTION_COUNT; a += 1)
+		if (votes[a] > votes[best]) best = a;
 
 	int leaders = 0;
-	for (const int v : votes) if (v == votes[best]) leaders += 1;
+	for (const int v : votes)
+		if (v == votes[best]) leaders += 1;
 
 	// A split vote is not an opinion. Holding is what the members disagreed
 	// about, so changing on a tie would manufacture turnover out of noise.
@@ -326,8 +330,8 @@ void ensemble_agent::begin_episode()
 	for (agent* member : members_) member->begin_episode();
 }
 
-std::unique_ptr<agent> make_agent(const std::string& name, const feature_matrix& features,
-	const dqn_config& dqn, const tabular_config& tabular, const uint64_t seed)
+std::unique_ptr<agent> make_agent(const std::string& name, const feature_matrix& features, const dqn_config& dqn,
+                                  const tabular_config& tabular, const uint64_t seed)
 {
 	if (name == "flat") return std::make_unique<fixed_agent>(position_to_action(0), "flat");
 	if (name == "long") return std::make_unique<fixed_agent>(position_to_action(1), "long");

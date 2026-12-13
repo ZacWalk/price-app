@@ -38,23 +38,23 @@ int main(const int argc, char** argv)
 	try
 	{
 		const auto root = fs::path(argc > 1 ? argv[1] : "tmp/market-tests") /
-			std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+		                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 		fs::create_directories(root);
 		bar_series series;
 		series.generic = true;
 		series.symbol = "TEST";
 		series.interval_ms = 900000;
-		series.market = { "synthetic", "USD", "supplied-sessions", "raw", false };
-		series.bars = { candle(1709933400000, 100), candle(1709934300000, 102),
-			candle(1710181800000, 104), candle(1710182700000, 103) };
-		series.sessions = { 1, 1, 2, 2 };
+		series.market = {"synthetic", "USD", "supplied-sessions", "raw", false};
+		series.bars = {candle(1709933400000, 100), candle(1709934300000, 102), candle(1710181800000, 104),
+		               candle(1710182700000, 103)};
+		series.sessions = {1, 1, 2, 2};
 		std::string error;
 		const auto path = (root / "bars.bin").string();
 		require(write_bars(path, series, &error), "write generic bars");
 		bar_series restored;
 		require(read_bars(path, restored, &error), "read generic bars");
 		require(restored.size() == 4 && restored.generic && restored.sessions == series.sessions,
-			"session gaps survive without fabricated bars");
+		        "session gaps survive without fabricated bars");
 		require(hash_bars(series) == hash_bars(restored), "versioned bar round trip");
 		restored.market.currency = "EUR";
 		require(hash_bars(series) != hash_bars(restored), "currency participates in the data hash");
@@ -63,19 +63,24 @@ int main(const int argc, char** argv)
 		require(hash_bars(series) != hash_bars(restored), "session boundaries participate in the data hash");
 		require(bar_index_at_time(series, series.bars[2].time) == 2, "gapped timestamp lookup");
 		require(bar_index_at_time(series, series.bars[0].time + 1) == series.size(), "timestamp lookup is exact");
-		require(bar_index_at_time(series, series.bars[1].time + series.interval_ms) == series.size(), "closed interval has no bar");
-		const std::vector<xfloat> returns{ 0.1, 2.0, 0.3 };
+		require(bar_index_at_time(series, series.bars[1].time + series.interval_ms) == series.size(),
+		        "closed interval has no bar");
+		const std::vector<xfloat> returns{0.1, 2.0, 0.3};
 		const auto shuffled = shuffled_returns(returns, series, 7);
 		require(shuffled[1] == 2.0 && std::abs(shuffled[0] + shuffled[2] - 0.4) < 1e-12,
-			"shuffled control does not exchange overnight and intraday horizons");
+		        "shuffled control does not exchange overnight and intraday horizons");
 		require(shuffled == shuffled_returns(returns, series, 7), "duration-matched shuffle reproduces");
 		restored = series;
 		restored.sessions.pop_back();
-		require(!write_bars((root / "invalid.bin").string(), restored, &error), "missing sessions rejected before writing");
+		require(!write_bars((root / "invalid.bin").string(), restored, &error),
+		        "missing sessions rejected before writing");
 		require(!fs::exists(root / "invalid.bin"), "invalid bars leave no output");
 		const auto corrupt_path = root / "trailing.bin";
 		fs::copy_file(path, corrupt_path);
-		{ std::ofstream trailing(corrupt_path, std::ios::binary | std::ios::app); trailing.put('x'); }
+		{
+			std::ofstream trailing(corrupt_path, std::ios::binary | std::ios::app);
+			trailing.put('x');
+		}
 		require(!read_bars(corrupt_path.string(), restored, &error), "SPQB v2 rejects inconsistent record sizes");
 
 		daily_levels levels;
@@ -106,32 +111,36 @@ int main(const int argc, char** argv)
 		bool done = false;
 		const xfloat reward = terminal.step(position_to_action(1), done);
 		require(done && std::abs(reward - (terminal.last_gross() - terminal.last_cost())) < 1e-14,
-			"generic terminal reward includes the reported liquidation cost");
+		        "generic terminal reward includes the reported liquidation cost");
 		require(terminal.last_units() == 2.0 && terminal.last_cost() == terminal.cost_per_unit() * 2.0,
-			"entry and liquidation are both counted as charged units");
+		        "entry and liquidation are both counted as charged units");
 
 		trade_log costed;
 		costed.add(0, 100, 1, 0.003, 0.0005, 0, 0.003, 1.0);
 		costed.add(900000, 100, 0, 0.0, 0.0005, 0, 0.001, 1.0);
 		const auto paid = compute_metrics(costed, 900000);
-		require(paid.cost_units == 2.0 && std::abs(paid.market_return - 0.004) < 1e-15, "units and market return are pooled");
+		require(paid.cost_units == 2.0 && std::abs(paid.market_return - 0.004) < 1e-15,
+		        "units and market return are pooled");
 		require(std::abs(breakeven_cost_bps(paid, 0.0) - 30.0) < 1e-9, "break-even is linear in the units charged");
 		require(std::abs(breakeven_cost_bps(paid, 1.0) - 28.0) < 1e-9, "slippage takes its share of the break-even");
-		require(std::isnan(breakeven_cost_bps(paid, 16.0)), "no nonnegative cost pays once slippage consumes the gross");
+		require(std::isnan(breakeven_cost_bps(paid, 16.0)),
+		        "no nonnegative cost pays once slippage consumes the gross");
 		costed.add(1800000, 100, 1, -0.01, 0.0, 0, -0.01, 0.0);
-		require(std::isnan(breakeven_cost_bps(compute_metrics(costed, 900000), 0.0)), "a losing gross has no break-even");
+		require(std::isnan(breakeven_cost_bps(compute_metrics(costed, 900000), 0.0)),
+		        "a losing gross has no break-even");
 
 		run_writer failing;
 		require(failing.open(root.string(), "write-failure", &error) && failing.write_metrics_header() && failing.ok(),
-			"metrics header written");
+		        "metrics header written");
 		const fs::path metrics_path = failing.path("metrics.csv");
 		fs::permissions(metrics_path, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
-			fs::perm_options::remove);
+		                fs::perm_options::remove);
 		// A privileged account can still write a read-only file; there is no fault to inject then.
 		if (!std::ofstream(metrics_path, std::ios::app))
 		{
 			require(!failing.append_metrics("ensemble", 0, 5.0, -1, paid), "a refused append reports failure");
-			require(failing.append_learning(1, 0.0, 0.0, 0.0) && !failing.ok(), "a failed write is remembered by the run");
+			require(failing.append_learning(1, 0.0, 0.0, 0.0) && !failing.ok(),
+			        "a failed write is remembered by the run");
 		}
 		fs::permissions(metrics_path, fs::perms::owner_write, fs::perm_options::add);
 
@@ -150,13 +159,15 @@ int main(const int argc, char** argv)
 		trade_log tiny;
 		tiny.add(1709933400000, 1e-12, 0, 0.0, 0.0, 900000, 0.0);
 		run_writer writer;
-		require(writer.open(root.string(), "tiny-price", &error) && writer.write_equity(tiny), "write tiny price prediction");
+		require(writer.open(root.string(), "tiny-price", &error) && writer.write_equity(tiny),
+		        "write tiny price prediction");
 		std::ifstream equity(writer.path("equity.csv"));
 		std::string line;
 		std::getline(equity, line);
 		std::getline(equity, line);
 		xfloat price = 0.0;
-		require(parse_real(split(line, ',')[1], price) && price == 1e-12, "generic price output does not round a positive price to zero");
+		require(parse_real(split(line, ',')[1], price) && price == 1e-12,
+		        "generic price output does not round a positive price to zero");
 
 		auto legacy = series;
 		legacy.generic = false;

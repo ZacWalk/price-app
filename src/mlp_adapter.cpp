@@ -12,8 +12,7 @@ namespace
 {
 	void check(mlp_status status)
 	{
-		if (status != MLP_OK)
-			throw std::runtime_error(std::string("libmlp: ") + mlp_status_string(status));
+		if (status != MLP_OK) throw std::runtime_error(std::string("mlp: ") + mlp_status_string(status));
 	}
 
 	size_t elements(int samples, size_t width)
@@ -29,14 +28,13 @@ float dqn_network::checked_float(xfloat value)
 	if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
 		throw std::invalid_argument("network conversion requires finite binary32-range values");
 	const float converted = static_cast<float>(value);
-	if (value != 0 && converted == 0)
-		throw std::invalid_argument("network conversion would underflow to zero");
+	if (value != 0 && converted == 0) throw std::invalid_argument("network conversion would underflow to zero");
 	return converted;
 }
 
 uint32_t dqn_network::network_seed(uint64_t seed)
 {
-	// Mix both halves; zero must never request libmlp's nondeterministic seed path.
+	// Mix both halves; zero must never request the mlp library's nondeterministic seed path.
 	seed ^= seed >> 30;
 	seed *= UINT64_C(0xbf58476d1ce4e5b9);
 	seed ^= seed >> 27;
@@ -69,8 +67,7 @@ void dqn_network::build(const std::vector<int>& sizes, uint64_t seed)
 
 const std::vector<xfloat>& dqn_network::forward(const std::vector<xfloat>& input)
 {
-	if (input.size() != mlp_input_size(model_.get()))
-		throw std::invalid_argument("network input width mismatch");
+	if (input.size() != mlp_input_size(model_.get())) throw std::invalid_argument("network input width mismatch");
 	forward_batch(input.data(), 1);
 	return result_;
 }
@@ -103,7 +100,10 @@ void dqn_network::accumulate_batch(const xfloat* gradient, int samples)
 	samples_ = 0;
 }
 
-void dqn_network::step() { check(mlp_step(model_.get())); }
+void dqn_network::step()
+{
+	check(mlp_step(model_.get()));
+}
 void dqn_network::copy_from(const dqn_network& source)
 {
 	check(mlp_copy_from(model_.get(), source.model_.get()));
@@ -117,7 +117,10 @@ void dqn_network::scale_learning_rate(xfloat factor)
 {
 	check(mlp_scale_learning_rate(model_.get(), checked_float(factor)));
 }
-xfloat dqn_network::learning_rate() const { return mlp_learning_rate(model_.get()); }
+xfloat dqn_network::learning_rate() const
+{
+	return mlp_learning_rate(model_.get());
+}
 int dqn_network::parameter_count() const
 {
 	const size_t count = mlp_parameter_count(model_.get());

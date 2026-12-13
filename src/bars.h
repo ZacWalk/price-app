@@ -7,7 +7,7 @@
 
 struct bar
 {
-	int64_t time = 0;        // open time, epoch ms
+	int64_t time = 0; // open time, epoch ms
 	double open = 0.0;
 	double high = 0.0;
 	double low = 0.0;
@@ -16,7 +16,7 @@ struct bar
 	double quote = 0.0;      // quote asset traded
 	double buy_volume = 0.0; // base asset bought by the aggressor
 	int32_t trades = 0;
-	int32_t filled = 0;      // 1 when the interval had no trades
+	int32_t filled = 0; // 1 when the interval had no trades
 };
 
 static_assert(sizeof(bar) == 72, "bar layout is written to disk verbatim");

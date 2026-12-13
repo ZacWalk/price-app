@@ -1,6 +1,10 @@
 # AGENTS.md
 
-Instructions for agents working in price-app.
+Instructions for agents working in price-app. [README.md](README.md) covers
+what it is, building and testing; [docs/using.md](docs/using.md) running the CLI
+and the viewer; [docs/design.md](docs/design.md) the implemented contracts;
+[docs/experiments.md](docs/experiments.md) the measured evidence;
+[docs/mcp.md](docs/mcp.md) the viewer's agent session.
 
 ## Contracts and evidence
 
@@ -57,65 +61,84 @@ Other Markdown describes the current system, not the steps used to build it.
 8. Earn complexity: constants, rules, tabular Q, then DQN. The recorded DQN has
    not beaten the rule rung after costs. Negative results are expected.
 
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `src/cli.cpp`, `src/download.cpp`, `src/publication.cpp` | `cli`: commands, Binance downloads and their locked publication. |
+| `src/bars.*`, `src/features.*`, `src/env.*`, `src/agents.*`, `src/experiment.*`, `src/metrics.*`, `src/patterns.*`, `src/run.*`, `src/common.*` | `price_core`: bars, features, environment, agents, experiments, metrics, pattern studies and run artifacts. |
+| `src/mlp_adapter.*` | `price_network`: the DQN's checked binary32 adapter over libnncpu's mlp library. |
+| `src/binance/` | `binance_acquisition`: the C11 Binance provider and its ZIP reader. |
+| `src/app.cpp` | `app`: the viewer, a `ui::shell` application, and its agent session's tools. |
+| `tests/` | The C, C++, PowerShell and Python suites, the storage benchmark and the Binance fixtures. |
+| `cmake/` | The pins (`dd-dependencies.json`), the shared `dependencies.cmake` and the zlib recipe. |
+
 ## Architecture and dependencies
 
-`cli.exe` imports, trains, evaluates and writes. `app.exe` only reads and draws.
+`cli` imports, trains, evaluates and writes. `app` only reads and draws.
 Never put training or file writing in the viewer, or drawing/libdesktop in the
-CLI. In `src/app.cpp`, use `pf::`, not Win32 types or headers.
+CLI. In `src/app.cpp`, use libdesktop - its window, input, drawing and agent
+host - never system headers or calls.
 
-Four immutable full revisions are declared in
-[cmake/dd-dependencies.json](cmake/dd-dependencies.json): libmlp owns neural
-math; libfindata owns neutral transport/JSON/CSV/date utilities; libcandledb is a storage benchmark
-dependency; libdesktop is viewer-only. The storage benchmark is SPQB v1-only:
-never discard v2 metadata to force parity. Do not copy shared-library math,
-HTTP, parsing or storage implementations into the application.
+The pins are full revisions in
+[cmake/dd-dependencies.json](cmake/dd-dependencies.json): libnncpu's mlp
+library owns neural math; libfindata owns neutral transport/JSON/CSV/date
+utilities; libcandledb is a storage benchmark dependency; libdesktop is
+viewer-only; zlib, an HTTPS archive pinned by SHA-256, inflates Binance
+archives. Each library's sibling checkout is built in place of its pin
+(`DD_SIBLINGS`); a green local build says nothing about the pin, which CI and a
+fresh clone build. The storage benchmark is SPQB v1-only: never discard v2
+metadata to force parity. Do not copy shared-library math, HTTP, parsing or
+storage implementations into the application.
 
 Binance acquisition is application-owned C11 in `src/binance`, built once as
 `binance_acquisition` and used by `cli download`. Keep its `fg_` contracts and
 `tests/binance_tests.c` regression suite, and use only public libfindata
-headers. OpenSSL SHA256 verification precedes libarchive extraction and all
-callbacks; retain archive/row limits, exact timestamps/decimals and spot/UM/CM
-semantics. There is no checksum bypass or silent fallback.
+headers. SHA-256 verification (BCrypt on Windows, OpenSSL's libcrypto on Linux)
+precedes any ZIP parsing; the ZIP reader then requires the end record, central
+directory, local header and any data descriptor to agree, and the inflated
+bytes to match their size and CRC. Retain archive/row limits, exact
+timestamps/decimals and spot/UM/CM semantics. There is no checksum bypass or
+silent fallback.
 
-The upstream dd 0.2.3 runtime is immutable. Do not edit `dd.ps1` or `.dd/`;
-their hashes are in [docs/dd-upstream.json](docs/dd-upstream.json). Extend
-[dd.psd1](dd.psd1) and [cmake/project-command.ps1](cmake/project-command.ps1).
-Do not add parallel build drivers or move dependency pins without coordination.
+UI rules: the window, its menus, input, scale and drawing are libdesktop's
+`ui::shell`'s. The chart (`price_chart`) is the content element, which the
+shell's tree owns; it reads the model the application owns by reference, and
+the application reaches it through `chart()` as it uses it, never keeping a
+pointer. Its pointer gestures are a `ui::controller` it makes for the hit test;
+command callbacks go through the application's `platform::ui_scope`. The agent
+session's tools (`chart_series`, `chart_bars`, `chart_view`) read or move the
+view only; documented in [docs/mcp.md](docs/mcp.md).
 
-Normal dependency acquisition uses recorded commits, not sibling checkouts.
-Explicit `PRICE_SOURCE_*` overrides must point at clean matching revisions;
-local override evidence is not proof of remote acquisition. Do not change
-another user's snapshots to make a build pass.
-
-## Build and validation
-
-C++20, CMake/Ninja, PowerShell 7.4+. Windows uses MSVC; Linux builds the CLI
-without configuring libdesktop. Read [README.md](README.md) for vcpkg setup and
-the dependency list, which the adoption test keeps in step with the pins.
-Windows uses static acquisition archives with `/MD` or `/MDd`; retain
-`/fp:precise` and Release `/arch:AVX2`.
+## Verifying a change
 
 ```powershell
-.\dd.ps1 build release
-.\dd.ps1 test --label price --non-interactive
-.\dd.ps1 data --dry-run
-.\dd.ps1 app  # offscreen
+.\dd.ps1 test           # Debug and Release, every suite, offline and headless
+.\dd.ps1 test-debug -L price
 ```
 
-The internal CMake targets are `price_cli` and `price_app`, with shared
-`price_core` and `price_network` libraries. Keep those identifiers and the
-`price` test label aligned across CMake, dd and CI.
+On Linux, `./dd test`. Read the test output, not just the exit code. Every
+first-party target builds with zero warnings: `/W4` with MSVC and
+`-Wall -Wextra` with GCC, in Debug and Release. zlib, fetched third-party code,
+keeps its own level.
 
-**Do not launch a desktop viewer to validate a change.** Use the label-filtered
-command above, which checks both configurations and paints offscreen. Bare
-upstream `dd test` also launches a desktop GUI smoke and is not safe unattended.
-`--show true` is an explicit user-facing action only.
+Static analysis, from `C:\code\apps` with a Debug build present:
 
-Tests use project-local build/test artifacts or `tmp/`, never persistent
-`data/` or `runs/`. No market download is needed. The repository and every
-dependency are public, under MIT except libdesktop (LGPL-2.1-or-later): CI uses
-no secrets, and pull requests from forks run the same checks. Never add secrets
-or `pull_request_target` to CI.
+```powershell
+pwsh -NoProfile -File tools\analyze.ps1 -Project price-app -ClangTidy "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin\clang-tidy.exe"
+pwsh -NoProfile -File tools\analyze.ps1 -Project price-app -Tidy -ClangTidy "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin\clang-tidy.exe"
+```
+
+Both report 0 diagnostics; a genuine false positive takes a narrow
+`// NOLINT(<check>)` with its reason. `.csa.psd1` names what they analyse.
+
+**Do not launch a desktop viewer to validate a change.** The suites paint it
+offscreen (`--offscreen`) and drive it as an agent does, out of sight.
+
+Tests use project-local build/test artifacts or a temporary folder of their own,
+never persistent `data/` or `runs/`, and never the network. The repository and
+every dependency are public: CI uses no secrets, and pull requests from forks
+run the same checks. Never add secrets or `pull_request_target` to CI.
 
 A check must be seen to fail: inject a controlled fault, rebuild, observe the
 intended failure, restore it and rerun. Keep exact legacy agent regression
@@ -125,14 +148,20 @@ proof that the new path is used.
 
 ## Style and scope
 
-- Follow C++20, `snake_case`, tabs and existing formatting.
+- C++23 for C++, C11 for `src/binance`; `snake_case`. `.clang-format` is the
+  layout - tabs, Allman braces, 120 columns - and `.\dd.ps1 fmt` applies it to
+  `src` and `tests`; Visual Studio installs clang-format in
+  `VC\Tools\Llvm\x64\bin`. `.clang-tidy` names the checks the code is kept
+  clean against.
+- Windows keeps the `/MD` (`/MDd`) CRT, `/fp:precise` and Release
+  `/arch:AVX2`; GCC keeps `-ffp-contract=off -fno-fast-math`.
 - Use RAII and flat `std::vector` storage. No new owning raw pointers.
 - Features, rewards, replay and metrics stay binary64. The DQN alone uses
-  checked binary32 I/O through libmlp and records its numerical contract.
+  checked binary32 I/O through the mlp library and records its numerical
+  contract.
 - Keep comments short and limited to non-obvious reasoning.
 - Return a code and stderr message at the CLI boundary; do not hide failures
   behind default values or successful-looking output.
 - Paths come from arguments and are relative to the working directory, not
   hard-coded machine paths.
-- Never commit `build/`, `exe/`, `intermediate/`, `.vs/`, `vcpkg_installed/`,
-  `data/`, `runs/` or `tmp/`.
+- Never commit `build/`, `exe/`, `.vs/`, `data/`, `runs/` or `tmp/`.

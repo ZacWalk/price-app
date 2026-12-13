@@ -19,7 +19,10 @@ void observe(void* context, publication_phase phase)
 {
 	const auto& state = *static_cast<barrier*>(context);
 	if (phase != state.pause) return;
-	{ std::ofstream file(state.directory / "ready"); file << "ready\n"; }
+	{
+		std::ofstream file(state.directory / "ready");
+		file << "ready\n";
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 	while (!fs::exists(state.directory / "release"))
 	{
@@ -42,5 +45,9 @@ int main(int argc, char** argv)
 		std::cout << "published\n";
 		return 0;
 	}
-	catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 2; }
+	catch (const std::exception& error)
+	{
+		std::cerr << error.what() << '\n';
+		return 2;
+	}
 }

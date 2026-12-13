@@ -18,7 +18,10 @@ namespace
 		fg_buffer value{};
 		~buffer() { fg_buffer_free(&value); }
 	};
-	struct client_deleter { void operator()(fg_client* client) const { fg_client_free(client); } };
+	struct client_deleter
+	{
+		void operator()(fg_client* client) const { fg_client_free(client); }
+	};
 
 	void check(fg_status status, const fg_error& error)
 	{
@@ -38,7 +41,7 @@ namespace
 		m = std::stoi(value.substr(5, 2));
 		d = std::stoi(value.substr(8, 2));
 		std::chrono::year_month_day result{std::chrono::year{y}, std::chrono::month{static_cast<unsigned>(m)},
-			std::chrono::day{static_cast<unsigned>(d)}};
+		                                   std::chrono::day{static_cast<unsigned>(d)}};
 		if (y < 1970 || !result.ok()) throw std::invalid_argument("invalid archive date");
 		return result;
 	}
@@ -49,10 +52,15 @@ namespace
 		{
 			const std::string url(request->url.data, request->url.len);
 			const auto filename = url.substr(url.find_last_of('/') + 1);
-			if (filename.empty() || filename.find('\\') != std::string::npos || filename.find("..") != std::string::npos)
+			if (filename.empty() || filename.find('\\') != std::string::npos ||
+			    filename.find("..") != std::string::npos)
 				return fg_fail(error, FG_INVALID, "unsafe fixture filename");
 			const fs::path path = *static_cast<const fs::path*>(context) / filename;
-			if (!fs::exists(path)) { response->status = 404; return FG_OK; }
+			if (!fs::exists(path))
+			{
+				response->status = 404;
+				return FG_OK;
+			}
 			response->status = 200;
 			const std::string text = path.string();
 			return fg_read_file(FG_STR(text.c_str()), request->max_bytes, &response->body, error);
@@ -83,7 +91,7 @@ int download_binance(const download_config& config)
 	else throw std::invalid_argument("unsupported Binance archive kind");
 	const bool typed = klines || config.kind == "trades";
 	const bool monthly = config.period == "monthly" ||
-		(config.period == "auto" && (klines || config.kind == "fundingRate"));
+	                     (config.period == "auto" && (klines || config.kind == "fundingRate"));
 	if (config.period != "auto" && config.period != "monthly" && config.period != "daily")
 		throw std::invalid_argument("period must be auto, daily or monthly");
 	if (config.market != "um" && config.market != "cm" && config.market != "spot")
@@ -91,11 +99,10 @@ int download_binance(const download_config& config)
 	if (!config.max_archive_bytes || !config.max_csv_bytes || !config.max_rows)
 		throw std::invalid_argument("download limits must be positive");
 	const auto first = date(config.from), last = date(config.to);
-	if (std::chrono::sys_days{last} < std::chrono::sys_days{first})
-		throw std::invalid_argument("--to precedes --from");
-	const auto archive_count = monthly
-		? (int(last.year()) - int(first.year())) * 12 + int(unsigned(last.month())) - int(unsigned(first.month())) + 1
-		: (std::chrono::sys_days{last} - std::chrono::sys_days{first}).count() + 1;
+	if (std::chrono::sys_days{last} < std::chrono::sys_days{first}) throw std::invalid_argument("--to precedes --from");
+	const auto archive_count = monthly ? (int(last.year()) - int(first.year())) * 12 + int(unsigned(last.month())) -
+	                                         int(unsigned(first.month())) + 1
+	                                   : (std::chrono::sys_days{last} - std::chrono::sys_days{first}).count() + 1;
 	if (archive_count > 3660) throw std::invalid_argument("archive window exceeds 3660 files");
 
 	fs::path output = config.output;
@@ -127,7 +134,9 @@ int download_binance(const download_config& config)
 		if (++files > 3660) throw std::invalid_argument("archive window exceeds 3660 files");
 		char stamp[16];
 		if (monthly) std::snprintf(stamp, sizeof stamp, "%04d-%02u", int(current.year()), unsigned(current.month()));
-		else std::snprintf(stamp, sizeof stamp, "%04d-%02u-%02u", int(current.year()), unsigned(current.month()), unsigned(current.day()));
+		else
+			std::snprintf(stamp, sizeof stamp, "%04d-%02u-%02u", int(current.year()), unsigned(current.month()),
+			              unsigned(current.day()));
 		fg_binance_file spec{};
 		spec.market = config.market == "um" ? FG_BINANCE_UM : config.market == "cm" ? FG_BINANCE_CM : FG_BINANCE_SPOT;
 		spec.kind = kind;
@@ -157,7 +166,9 @@ int download_binance(const download_config& config)
 				check(status, error);
 				size_t rows = 0;
 				if (typed)
-					check(fg_binance_parse_csv(&spec, {csv.value.data, csv.value.len}, &limits, count_row, &rows, &error), error);
+					check(fg_binance_parse_csv(&spec, {csv.value.data, csv.value.len}, &limits, count_row, &rows,
+					                           &error),
+					      error);
 				fs::create_directories(output);
 				publish_download(destination, csv.value.data, csv.value.len, config.force);
 				std::cout << names.csv_name << " ";
@@ -168,7 +179,7 @@ int download_binance(const download_config& config)
 			}
 		}
 		current = monthly ? current + std::chrono::months{1}
-			: std::chrono::year_month_day{std::chrono::sys_days{current} + std::chrono::days{1}};
+		                  : std::chrono::year_month_day{std::chrono::sys_days{current} + std::chrono::days{1}};
 	}
 	std::cout << "downloaded " << downloaded << ", already had " << skipped << ", unavailable " << missing << '\n';
 	return downloaded || skipped ? 0 : 2;

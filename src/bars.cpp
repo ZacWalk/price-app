@@ -10,7 +10,7 @@
 
 namespace
 {
-	constexpr char BARS_MAGIC[4] = { 'S', 'P', 'Q', 'B' };
+	constexpr char BARS_MAGIC[4] = {'S', 'P', 'Q', 'B'};
 	constexpr uint32_t BARS_VERSION = 1;
 
 	// Binance publishes at most a few days of continuous silence; anything
@@ -20,19 +20,20 @@ namespace
 	bool valid_text(const std::string& text, const size_t limit = 256)
 	{
 		return !text.empty() && text.size() <= limit &&
-			std::all_of(text.begin(), text.end(), [](const unsigned char c) { return c >= 32 && c != 127; });
+		       std::all_of(text.begin(), text.end(), [](const unsigned char c) { return c >= 32 && c != 127; });
 	}
 
 	bool valid_generic(const bar_series& series, std::string* error)
 	{
-		const auto fail = [&](const std::string& message) {
+		const auto fail = [&](const std::string& message)
+		{
 			if (error) *error = message;
 			return false;
 		};
-		if (series.interval_ms <= 0 || series.interval_ms > 365LL * 86400000 ||
-			!valid_text(series.symbol, 64) || !valid_text(series.market.source) ||
-			!valid_text(series.market.currency) || !valid_text(series.market.calendar) ||
-			(series.market.price_basis != "raw" && series.market.price_basis != "adjusted"))
+		if (series.interval_ms <= 0 || series.interval_ms > 365LL * 86400000 || !valid_text(series.symbol, 64) ||
+		    !valid_text(series.market.source) || !valid_text(series.market.currency) ||
+		    !valid_text(series.market.calendar) ||
+		    (series.market.price_basis != "raw" && series.market.price_basis != "adjusted"))
 			return fail("invalid OHLCV interval, symbol or market metadata");
 		if (series.sessions.size() != series.size() || series.size() > INT32_MAX)
 			return fail("OHLCV sessions must match the bar count");
@@ -41,17 +42,18 @@ namespace
 			const bar& b = series.bars[i];
 			const std::string row = "OHLCV record " + std::to_string(i + 1) + ": ";
 			if (b.time < 0 || b.time > INT64_MAX - series.interval_ms ||
-				(i && b.time - series.bars[i - 1].time < series.interval_ms))
+			    (i && b.time - series.bars[i - 1].time < series.interval_ms))
 				return fail(row + "timestamps must be increasing, non-overlapping epoch milliseconds");
 			if (!(b.low > 0.0) || !finitex(b.open) || !finitex(b.high) || !finitex(b.low) || !finitex(b.close) ||
-				b.low > std::min(b.open, b.close) || b.high < std::max(b.open, b.close) || b.high < b.low)
+			    b.low > std::min(b.open, b.close) || b.high < std::max(b.open, b.close) || b.high < b.low)
 				return fail(row + "expected finite positive OHLC prices with low <= open/close <= high");
 			if (!std::isfinite(b.volume) || b.volume < 0.0 || (!series.market.volume_available && b.volume != 0.0) ||
-				b.quote != 0.0 || b.buy_volume != 0.0 || b.trades != 0 || b.filled != 0)
+			    b.quote != 0.0 || b.buy_volume != 0.0 || b.trades != 0 || b.filled != 0)
 				return fail(row + "invalid volume or unsupported flow/filled fields");
 			if (series.sessions[i] < 0 || (i && series.sessions[i] < series.sessions[i - 1]) ||
-				(series.market.calendar == "utc" && series.sessions[i] != b.time / 86400000))
-				return fail(row + "session identifiers must be nonnegative and nondecreasing and match the declared calendar");
+			    (series.market.calendar == "utc" && series.sessions[i] != b.time / 86400000))
+				return fail(
+					row + "session identifiers must be nonnegative and nondecreasing and match the declared calendar");
 		}
 		return true;
 	}
@@ -82,16 +84,16 @@ const char* bar_format_name(const bar_series& series)
 size_t bar_index_at_time(const bar_series& series, const int64_t time)
 {
 	const auto it = std::lower_bound(series.bars.begin(), series.bars.end(), time,
-		[](const bar& b, const int64_t t) { return b.time < t; });
-	return it != series.bars.end() && it->time == time
-		? static_cast<size_t>(it - series.bars.begin()) : series.size();
+	                                 [](const bar& b, const int64_t t) { return b.time < t; });
+	return it != series.bars.end() && it->time == time ? static_cast<size_t>(it - series.bars.begin()) : series.size();
 }
 
 bool load_ohlcv_csv(const std::string& path, bar_series& series, std::string* error)
 {
 	std::ifstream file(path, std::ios::binary);
 	size_t line_number = 1;
-	const auto fail = [&](const std::string& message) {
+	const auto fail = [&](const std::string& message)
+	{
 		if (error) *error = path + ":" + std::to_string(line_number) + ": " + message;
 		return false;
 	};
@@ -101,17 +103,18 @@ bool load_ohlcv_csv(const std::string& path, bar_series& series, std::string* er
 	if (line.rfind("\xef\xbb\xbf", 0) == 0) line.erase(0, 3);
 	std::vector<std::string> columns = split(trim(line), ',');
 	for (std::string& column : columns) column = trim(column);
-	const std::vector<std::string> allowed = { "time", "open", "high", "low", "close", "volume", "session" };
+	const std::vector<std::string> allowed = {"time", "open", "high", "low", "close", "volume", "session"};
 	for (const std::string& column : columns)
 	{
 		if (std::find(allowed.begin(), allowed.end(), column) == allowed.end() ||
-			std::count(columns.begin(), columns.end(), column) != 1)
+		    std::count(columns.begin(), columns.end(), column) != 1)
 			return fail("unknown or duplicate OHLCV column: " + column);
 	}
-	const auto index = [&](const std::string& column) {
+	const auto index = [&](const std::string& column)
+	{
 		return static_cast<size_t>(std::find(columns.begin(), columns.end(), column) - columns.begin());
 	};
-	for (const char* name : { "time", "open", "high", "low", "close" })
+	for (const char* name : {"time", "open", "high", "low", "close"})
 		if (index(name) == columns.size()) return fail(std::string("missing OHLCV column: ") + name);
 	const bool has_session = index("session") != columns.size();
 	if (has_session != (series.market.calendar != "utc"))
@@ -122,7 +125,8 @@ bool load_ohlcv_csv(const std::string& path, bar_series& series, std::string* er
 	candidate.symbol = series.symbol;
 	candidate.market = series.market;
 	candidate.market.volume_available = index("volume") != columns.size();
-	const auto integer = [](const std::string& cell, int64_t& value) {
+	const auto integer = [](const std::string& cell, int64_t& value)
+	{
 		const auto result = std::from_chars(cell.data(), cell.data() + cell.size(), value);
 		return result.ec == std::errc{} && result.ptr == cell.data() + cell.size();
 	};
@@ -136,10 +140,14 @@ bool load_ohlcv_csv(const std::string& path, bar_series& series, std::string* er
 		bar b;
 		int64_t session = 0;
 		if (!integer(cells[index("time")], b.time)) return fail("time must be integer epoch milliseconds");
-		if (has_session && !integer(cells[index("session")], session)) return fail("session must be an integer identifier");
+		if (has_session && !integer(cells[index("session")], session))
+			return fail("session must be an integer identifier");
 		if (!has_session) session = b.time / 86400000;
-		for (const auto& [name, value] : std::vector<std::pair<std::string, double*>>{
-			{ "open", &b.open }, { "high", &b.high }, { "low", &b.low }, { "close", &b.close }, { "volume", &b.volume } })
+		for (const auto& [name, value] : std::vector<std::pair<std::string, double*>>{{"open", &b.open},
+		                                                                              {"high", &b.high},
+		                                                                              {"low", &b.low},
+		                                                                              {"close", &b.close},
+		                                                                              {"volume", &b.volume}})
 		{
 			if (name == "volume" && !candidate.market.volume_available) continue;
 			if (!parse_real(cells[index(name)], *value) || !std::isfinite(*value))
@@ -155,8 +163,7 @@ bool load_ohlcv_csv(const std::string& path, bar_series& series, std::string* er
 	return true;
 }
 
-bar_builder::bar_builder(const int64_t interval_ms)
-	: interval_ms_(interval_ms > 0 ? interval_ms : 1000)
+bar_builder::bar_builder(const int64_t interval_ms) : interval_ms_(interval_ms > 0 ? interval_ms : 1000)
 {
 }
 
@@ -208,8 +215,8 @@ void bar_builder::advance(const int64_t slot, const double price)
 	open_bar(slot, price);
 }
 
-void bar_builder::push(const int64_t time_ms, const double price, const double qty,
-	const double quote, const bool buyer_is_maker)
+void bar_builder::push(const int64_t time_ms, const double price, const double qty, const double quote,
+                       const bool buyer_is_maker)
 {
 	advance(time_ms / interval_ms_, price);
 	if (time_ms > last_time_) last_time_ = time_ms;
@@ -297,8 +304,9 @@ size_t load_trades_csv(const std::string& path, bar_builder& builder, std::strin
 
 		// strtod accepts "nan", "inf" and overflows to infinity; none is a trade,
 		// and the gap fill would carry one forward into every quiet bar after it.
-		if (!std::isfinite(price) || !std::isfinite(qty) || !std::isfinite(quote) ||
-			!std::isfinite(field[4]) || field[4] <= 0.0 || field[4] >= 9.2e18) continue;
+		if (!std::isfinite(price) || !std::isfinite(qty) || !std::isfinite(quote) || !std::isfinite(field[4]) ||
+		    field[4] <= 0.0 || field[4] >= 9.2e18)
+			continue;
 
 		const auto time_ms = static_cast<int64_t>(field[4]);
 
@@ -308,8 +316,9 @@ size_t load_trades_csv(const std::string& path, bar_builder& builder, std::strin
 		// daily archive beside the monthly one covering the same dates.
 		if (rows == 0 && !builder.continues(time_ms))
 		{
-			if (error) *error = path + " starts at " + format_time_ms(time_ms) +
-				", inside trades already read; remove overlapping daily/monthly archives";
+			if (error)
+				*error = path + " starts at " + format_time_ms(time_ms) +
+				         ", inside trades already read; remove overlapping daily/monthly archives";
 			return 0;
 		}
 
@@ -399,8 +408,10 @@ size_t load_klines_csv(const std::string& path, bar_builder& builder, std::strin
 
 		if (!builder.push_bar(b))
 		{
-			if (error) *error = path + ": kline at " + format_time_ms(b.time) +
-				" does not follow the previous one; remove overlapping daily/monthly archives or duplicate rows";
+			if (error)
+				*error =
+					path + ": kline at " + format_time_ms(b.time) +
+					" does not follow the previous one; remove overlapping daily/monthly archives or duplicate rows";
 			return 0;
 		}
 		rows += 1;
@@ -466,12 +477,14 @@ bool write_bars(const std::string& path, const bar_series& series, std::string* 
 	{
 		const uint32_t volume = series.market.volume_available ? 1 : 0;
 		file.write(reinterpret_cast<const char*>(&volume), sizeof volume);
-		for (const std::string* text : { &series.market.source, &series.market.currency,
-			&series.market.calendar, &series.market.price_basis }) write_text(file, *text);
+		for (const std::string* text :
+		     {&series.market.source, &series.market.currency, &series.market.calendar, &series.market.price_basis})
+			write_text(file, *text);
 	}
 	file.write(reinterpret_cast<const char*>(series.bars.data()), count * static_cast<int64_t>(sizeof(bar)));
 	if (series.generic)
-		file.write(reinterpret_cast<const char*>(series.sessions.data()), count * static_cast<int64_t>(sizeof(int64_t)));
+		file.write(reinterpret_cast<const char*>(series.sessions.data()),
+		           count * static_cast<int64_t>(sizeof(int64_t)));
 
 	file.close();
 	if (!file)
@@ -524,8 +537,8 @@ bool read_bars(const std::string& path, bar_series& series, std::string* error)
 		uint32_t volume = 0;
 		file.read(reinterpret_cast<char*>(&volume), sizeof volume);
 		if (!file || volume > 1 || !read_text(file, candidate.market.source) ||
-			!read_text(file, candidate.market.currency) || !read_text(file, candidate.market.calendar) ||
-			!read_text(file, candidate.market.price_basis))
+		    !read_text(file, candidate.market.currency) || !read_text(file, candidate.market.calendar) ||
+		    !read_text(file, candidate.market.price_basis))
 		{
 			if (error) *error = path + " has invalid SPQB-v2 market metadata";
 			return false;
@@ -538,10 +551,9 @@ bool read_bars(const std::string& path, bar_series& series, std::string* error)
 	file.seekg(0, std::ios::end);
 	const auto file_bytes = file.tellg();
 	if (file_bytes < 0 || static_cast<uint64_t>(file_bytes) < header_bytes ||
-		static_cast<uint64_t>(count) > (static_cast<uint64_t>(file_bytes) - header_bytes) / record_bytes ||
-		static_cast<uint64_t>(count) > SIZE_MAX / sizeof(bar) ||
-		(candidate.generic && count > INT32_MAX) ||
-		header_bytes + static_cast<uint64_t>(count) * record_bytes != static_cast<uint64_t>(file_bytes))
+	    static_cast<uint64_t>(count) > (static_cast<uint64_t>(file_bytes) - header_bytes) / record_bytes ||
+	    static_cast<uint64_t>(count) > SIZE_MAX / sizeof(bar) || (candidate.generic && count > INT32_MAX) ||
+	    header_bytes + static_cast<uint64_t>(count) * record_bytes != static_cast<uint64_t>(file_bytes))
 	{
 		if (error) *error = path + " has a truncated or inconsistent record count";
 		return false;
@@ -579,8 +591,8 @@ uint64_t hash_bars(const bar_series& series)
 		h.feed("SPQB-v2");
 		const uint32_t volume = series.market.volume_available ? 1 : 0;
 		h.feed(&volume, sizeof volume);
-		for (const std::string* text : { &series.market.source, &series.market.currency,
-			&series.market.calendar, &series.market.price_basis })
+		for (const std::string* text :
+		     {&series.market.source, &series.market.currency, &series.market.calendar, &series.market.price_basis})
 		{
 			const auto size = static_cast<uint32_t>(text->size());
 			h.feed(&size, sizeof size);

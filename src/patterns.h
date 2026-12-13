@@ -7,10 +7,10 @@
 struct patterns_config
 {
 	std::string bars_path;
-	xfloat bucket_width = 0.25;   // level buckets, in previous-day ranges
+	xfloat bucket_width = 0.25; // level buckets, in previous-day ranges
 	int shuffles = 200;
-	int block = 0;                // permutation block, 0 means one day of bars
-	xfloat cost_bps = 5.0;        // round trip, for the tradeable verdict
+	int block = 0;         // permutation block, 0 means one day of bars
+	xfloat cost_bps = 5.0; // round trip, for the tradeable verdict
 	uint64_t seed = 1;
 };
 

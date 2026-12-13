@@ -5,7 +5,7 @@
 
 namespace
 {
-	constexpr int RETURN_LAGS[] = { 1, 5, 15, 60, 300 };
+	constexpr int RETURN_LAGS[] = {1, 5, 15, 60, 300};
 	constexpr int RETURN_LAG_COUNT = static_cast<int>(std::size(RETURN_LAGS));
 
 	constexpr int EMA_FAST = 12;
@@ -18,7 +18,7 @@ namespace
 
 	constexpr int WARMUP_BARS = VOL_LONG + RANGE_WINDOW;
 	constexpr xfloat CLAMP = 5.0;
-	constexpr xfloat LEVEL_CLAMP = 2.0;    // previous-day distances, in day ranges
+	constexpr xfloat LEVEL_CLAMP = 2.0; // previous-day distances, in day ranges
 	constexpr int64_t DAY_MS = 86400000;
 	constexpr xfloat TAU = 6.283185307179586;
 
@@ -54,19 +54,14 @@ std::string feature_matrix::schema() const
 
 const std::vector<std::string>& feature_builder::base_names(const bool price_only)
 {
-	static const std::vector<std::string> price_names = {
-		"ret_1", "ret_5", "ret_15", "ret_60", "ret_300",
-		"trend_fast", "trend_slow", "vol_ratio", "range_pos",
-		"pd_range_pos", "pd_high_dist"
-	};
-	static const std::vector<std::string> names = {
-		"ret_1", "ret_5", "ret_15", "ret_60", "ret_300",
-		"trend_fast", "trend_slow", "vol_ratio",
-		"range_pos", "flow", "activity",
-		"tod_sin", "tod_cos",
-		"pd_range_pos", "pd_high_dist", "activity_surprise",
-		"tod_sin2", "tod_cos2", "dow_sin", "dow_cos"
-	};
+	static const std::vector<std::string> price_names = {"ret_1",     "ret_5",        "ret_15",      "ret_60",
+	                                                     "ret_300",   "trend_fast",   "trend_slow",  "vol_ratio",
+	                                                     "range_pos", "pd_range_pos", "pd_high_dist"};
+	static const std::vector<std::string> names = {"ret_1",     "ret_5",        "ret_15",       "ret_60",
+	                                               "ret_300",   "trend_fast",   "trend_slow",   "vol_ratio",
+	                                               "range_pos", "flow",         "activity",     "tod_sin",
+	                                               "tod_cos",   "pd_range_pos", "pd_high_dist", "activity_surprise",
+	                                               "tod_sin2",  "tod_cos2",     "dow_sin",      "dow_cos"};
 	return price_only ? price_names : names;
 }
 
@@ -75,24 +70,12 @@ int feature_builder::base_count(const bool price_only)
 	return static_cast<int>(base_names(price_only).size());
 }
 
-feature_builder::feature_builder(const int64_t interval_ms, const bool price_only)
-	: interval_ms_(interval_ms > 0 ? interval_ms : 1000)
-	, price_only_(price_only)
-	, warmup_(WARMUP_BARS)
-	, closes_(RETURN_LAGS[RETURN_LAG_COUNT - 1] + 2)
-	, ema_fast_(EMA_FAST)
-	, ema_mid_(EMA_MID)
-	, ema_slow_(EMA_SLOW)
-	, sq_return_short_(VOL_SHORT)
-	, sq_return_long_(VOL_LONG)
-	, true_range_(EMA_MID)
-	, volume_(FLOW_WINDOW)
-	, buy_volume_(FLOW_WINDOW)
-	, trade_count_(FLOW_WINDOW)
-	, trade_rate_(VOL_LONG)
-	, range_(RANGE_WINDOW)
-	, hourly_activity_(24)
-	, stats_(base_names(price_only).size())
+feature_builder::feature_builder(const int64_t interval_ms, const bool price_only) :
+	interval_ms_(interval_ms > 0 ? interval_ms : 1000), price_only_(price_only), warmup_(WARMUP_BARS),
+	closes_(RETURN_LAGS[RETURN_LAG_COUNT - 1] + 2), ema_fast_(EMA_FAST), ema_mid_(EMA_MID), ema_slow_(EMA_SLOW),
+	sq_return_short_(VOL_SHORT), sq_return_long_(VOL_LONG), true_range_(EMA_MID), volume_(FLOW_WINDOW),
+	buy_volume_(FLOW_WINDOW), trade_count_(FLOW_WINDOW), trade_rate_(VOL_LONG), range_(RANGE_WINDOW),
+	hourly_activity_(24), stats_(base_names(price_only).size())
 {
 	// The previous session's levels need a rollover before they exist, which at
 	// a fine interval takes longer than the indicator warmup.
@@ -106,8 +89,8 @@ void feature_builder::push(const bar& b, std::vector<xfloat>& out, const int64_t
 
 	const xfloat close = b.close;
 	const xfloat previous = seen_ == 0 ? close : previous_close_;
-	const xfloat r1 = previous > 0.0
-		? (price_only_ ? std::log(close) - std::log(previous) : std::log(close / previous)) : 0.0;
+	const xfloat r1 = previous > 0.0 ? (price_only_ ? std::log(close) - std::log(previous) : std::log(close / previous))
+	                                 : 0.0;
 
 	closes_.push(close);
 	range_.push(close);
@@ -130,8 +113,7 @@ void feature_builder::push(const bar& b, std::vector<xfloat>& out, const int64_t
 	{
 		const int lag = RETURN_LAGS[i];
 		const xfloat past = closes_.ago(lag);
-		const xfloat raw = past > 0.0
-			? (price_only_ ? std::log(close) - std::log(past) : std::log(close / past)) : 0.0;
+		const xfloat raw = past > 0.0 ? (price_only_ ? std::log(close) - std::log(past) : std::log(close / past)) : 0.0;
 		out[i] = safe_divide(raw, short_vol * std::sqrt(static_cast<xfloat>(lag)));
 	}
 

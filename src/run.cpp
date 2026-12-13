@@ -64,7 +64,7 @@ void run_writer::set(const std::string& key, const std::string& value)
 			return;
 		}
 	}
-	entries_.push_back({ key, value });
+	entries_.push_back({key, value});
 }
 
 void run_writer::set(const std::string& key, const int64_t value)
@@ -109,12 +109,10 @@ bool run_writer::write_equity(const trade_log& log)
 	for (size_t i = 0; i < log.size(); i += 1)
 	{
 		char buf[192];
-		const char* format = log.elapsed_ms[i] > 0
-			? "%lld,%.17g,%d,%.10f,%.10f,%.10f"
-			: "%lld,%.8f,%d,%.10f,%.10f,%.10f";
-		snprintf(buf, sizeof buf, format,
-			static_cast<long long>(log.time[i]), log.price[i], log.position[i],
-			log.gross[i], log.cost[i], log.equity[i]);
+		const char* format = log.elapsed_ms[i] > 0 ? "%lld,%.17g,%d,%.10f,%.10f,%.10f"
+		                                           : "%lld,%.8f,%d,%.10f,%.10f,%.10f";
+		snprintf(buf, sizeof buf, format, static_cast<long long>(log.time[i]), log.price[i], log.position[i],
+		         log.gross[i], log.cost[i], log.equity[i]);
 		file << buf << '\n';
 	}
 
@@ -133,8 +131,8 @@ bool run_writer::write_metrics_header()
 	return track(file.good());
 }
 
-bool run_writer::append_metrics(const std::string& variant, const int seed, const xfloat cost_bps,
-	const int fold, const metrics& m)
+bool run_writer::append_metrics(const std::string& variant, const int seed, const xfloat cost_bps, const int fold,
+                                const metrics& m)
 {
 	if (!metrics_started_ && !write_metrics_header()) return false;
 
@@ -169,7 +167,8 @@ bool run_writer::append_learning(const int episode, const xfloat mean_reward, co
 
 std::string run_summary::get(const std::string& key) const
 {
-	for (const manifest_entry& e : manifest) if (e.key == key) return e.value;
+	for (const manifest_entry& e : manifest)
+		if (e.key == key) return e.value;
 	return {};
 }
 
@@ -187,7 +186,7 @@ bool read_manifest(const std::string& path, run_summary& summary, std::string* e
 	{
 		const size_t eq = line.find('=');
 		if (eq == std::string::npos) continue;
-		summary.manifest.push_back({ trim(line.substr(0, eq)), trim(line.substr(eq + 1)) });
+		summary.manifest.push_back({trim(line.substr(0, eq)), trim(line.substr(eq + 1))});
 	}
 
 	return true;
