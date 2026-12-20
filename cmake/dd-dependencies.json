@@ -3,25 +3,25 @@
   "dependencies": {
     "libnncpu": {
       "url": "https://github.com/ZacWalk/libnncpu.git",
-      "commit": "c35ca9cbcdcb7b86eb76d54ede00b4c0cdc8957d",
+      "commit": "7b59ecddc458f3eadb5b6ed43ad1565d868bc887",
       "method": "fetchcontent",
       "sibling": "../libnncpu"
     },
     "libfindata": {
       "url": "https://github.com/ZacWalk/libfindata.git",
-      "commit": "bc7c2dc78bedac2d3ce449accc1c5bc1bac39139",
+      "commit": "5f95a170eabeadefb96438e14c747dba2abe000d",
       "method": "application",
       "sibling": "../libfindata"
     },
     "libcandledb": {
       "url": "https://github.com/ZacWalk/libcandledb.git",
-      "commit": "3d3d3c62918900a1b9468887cb9e1a8c2e7e3da3",
+      "commit": "53073578ac1347e892fde40c0a8ce5200f1c0416",
       "method": "application",
       "sibling": "../libcandledb"
     },
     "libdesktop": {
       "url": "https://github.com/ZacWalk/libdesktop.git",
-      "commit": "b5d080ac031148c1569ee87180f21468acc52cc9",
+      "commit": "4376191e0e6ad4555178d3d19140d3b0928fa43d",
       "method": "application",
       "sibling": "../libdesktop"
     },

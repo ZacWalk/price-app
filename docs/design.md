@@ -1,406 +1,194 @@
-# price-app - design
-
-price-app is an offline, single-instrument **price-action position predictor**.
-At each decision it chooses short, flat or long from historical prices and its
-current position. It evaluates those decisions chronologically against costs,
-simple agents and controls. It does not output a future price or calibrated
-direction probability.
-
-This document describes the implemented contract. [experiments.md](experiments.md)
-contains measured results, not implementation history. Generic data support
-does not establish a predictive edge: the market evidence recorded so far is
-from ETHUSDT/BTCUSDT perpetuals.
-
-## 1. Architecture
-
-| Component | Responsibility |
-|---|---|
-| `cli.exe` | Import/aggregate data, audit features, train and evaluate agents, write runs, report and verify. |
-| `app.exe` | Read-only viewer for bars, predicted positions and equity. |
-| [bars](../src/bars.h) | Canonical OHLCV import, Binance aggregation, versioned bar files, metadata and hashing. |
-| [features](../src/features.h) | Streaming causal indicators and versioned feature matrices. |
-| [environment](../src/env.h) | Position state, next-observed-bar return and costs. |
-| [agents](../src/agents.h) | Constants, rules, tabular Q, DQN and seed voting. |
-| [experiments](../src/experiment.h) | Walk-forward windows, baselines, controls and artifacts. |
-| [patterns](../src/patterns.h) | Bucket studies with permutation and persistence/cost screens. |
-
-libnncpu's mlp library owns neural math; libfindata owns neutral transport/parsing
-utilities; the application's C11 `binance_acquisition` target owns Binance
-acquisition; libcandledb is used only by the storage comparison; libdesktop
-belongs only to the viewer. Full revisions are recorded in
-[the dependency manifest](../cmake/dd-dependencies.json). The CLI never links
-libdesktop.
-
-The viewer never trains, evaluates or writes. Opening a result cannot change
-it. All market acquisition is explicit through `cli download`; experiments,
-verification and tests need no network.
-
-## 2. Generic data contract
-
-### 2.1 Canonical CSV
-
-```text
-cli bars --format ohlcv --in <csv> --out <file> --symbol <instrument>
-         --interval <duration> --calendar <utc|supplied-name> --currency <unit>
-         [--source-name local-csv] [--price-basis raw|adjusted]
-```
-
-Input is a single already-aggregated, headered CSV. Required columns are
-`time,open,high,low,close`. Optional columns are `volume` and `session`.
-Columns may be reordered; unknown or duplicate columns are errors. Plain
-numeric cells are required, not quoted/provider-specific CSV expressions.
-A UTF-8 BOM and whitespace around cells are accepted.
-
-| Field | Meaning |
-|---|---|
-| `time` | Bar-open time, nonnegative integer UTC epoch milliseconds. |
-| `open,high,low,close` | Finite positive prices, with `low <= open/close <= high`. |
-| `volume` | Optional finite nonnegative provider quantity. Not an inferred trade count or aggressor flow. |
-| `session` | Required for a supplied calendar: nonnegative, nondecreasing integer IDs, repeated within a session. |
-
-`--symbol`, `--interval`, `--calendar` and `--currency` must be explicit. An
-interval is a positive whole duration (`ms`, `s`, `m`, `h`, `d`) up to `365d`.
-Times must increase by at least that interval; duplicates, out-of-order rows,
-overlapping bars, invalid prices and missing numeric cells are rejected before
-publication. An existing generic output file is rejected.
-
-With `--calendar utc`, there is no session column: the session ID is the UTC
-date derived from each timestamp. Any other calendar label requires the input
-session column. That label identifies the producer's convention; there is no
-built-in exchange calendar, timezone conversion, holiday or DST database.
-Supplied IDs can express sessions spanning UTC midnight and changes in UTC
-opening times without splitting a session incorrectly.
-
-The importer preserves observed timestamps and reports gaps. It does not
-resample, fill closures or infer whether a gap is a closure, halt or missing
-data. Coverage and calendar correctness are the producer's responsibility.
-The research horizon is **one observed bar**, not necessarily one nominal
-interval of elapsed time.
-
-Volume availability is explicit. An omitted column is unavailable, not an
-observation of zero liquidity. Neither optional volume nor fabricated flow
-enters the generic feature profile.
-
-### 2.2 Persistent formats
-
-Generic data uses **SPQB v2**. It records the symbol and nominal interval,
-source, currency, calendar label, price basis (`raw` or `adjusted`), volume
-availability, OHLC records and one session ID per bar. The underlying
-72-byte `bar` layout remains unchanged; v2 has an extended header and a parallel
-session vector. Absent quote volume, aggressor volume and trade counts are
-marked unavailable by the format, not presented as observations.
-
-Readers validate v2 metadata, record sizes, timestamps, prices and session
-consistency. The data hash covers metadata and session IDs as well as prices,
-symbol and interval. Changing only the calendar or currency changes identity.
-
-**SPQB v1** is the Binance reproduction format. Its bytes, hashing,
-twenty-feature profile and recorded experiment semantics are retained.
-No file is automatically migrated or overwritten. The libcandledb comparison is
-v1-only and rejects v2 rather than discarding its metadata.
-
-### 2.3 Binance data
-
-The dedicated importer detects Binance trades or klines; aggregate-trade
-archives are refused rather than read as trades. Trades aggregate into
-clock slots; empty slots carry the previous close. Klines can only aggregate
-to whole multiples of their source interval; they cannot be split. Native
-defaults are 1s for trades and the source interval for klines. Archives must
-not overlap: a repeated or earlier kline, or a trade file starting inside data
-already read, is refused rather than merged. Daily and monthly archives for the
-same dates share a default directory, so this is a routine hazard; once it
-folded a month into one bar and filled the rest with synthetic flat bars.
-
-The reproduction path assumes USD-M millisecond timestamps and base/quote
-volume semantics. Acquisition of spot or coin-margined files is not a claim
-that they satisfy that modelling contract.
-
-The app-owned [Binance provider](../src/binance/fg_binance.h) downloads ZIPs and
-mandatory SHA256 sidecars and validates archive members/limits/CSV schemas.
-It uses public libfindata transport/parsing/date helpers, the system's SHA-256
-(Windows' BCrypt, OpenSSL's libcrypto on Linux) for digest verification, and
-zlib for bounded in-memory inflation. Its own ZIP reader accepts one stored or
-deflated member, ZIP64 included, only when the end record, central directory,
-local header and any data descriptor agree, and the bytes match the recorded
-size and CRC. The application then publishes under per-destination OS locks.
-Explicit fixtures never fall back to the network. Missing checksums fail even
-with `--skip-missing`. Forced downloads retain `.previous`; failures preserve
-staging/backup evidence, and live `.lock` anchors must not be removed.
-Typed rows default to a 10,000,000 limit; byte limits are independent.
-
-## 3. Features and causality
-
-### 3.1 Generic `ohlc-v1` profile
-
-Eleven price-only columns, followed by three position columns:
-
-| Feature | Definition |
-|---|---|
-| `ret_1,ret_5,ret_15,ret_60,ret_300` | Lagged log return, divided by trailing 60-bar realised volatility times the square root of the lag. |
-| `trend_fast` | EMA(12) minus EMA(48), divided by the trailing range scale. |
-| `trend_slow` | EMA(48) minus EMA(192), divided by that scale. |
-| `vol_ratio` | Log ratio of 60-bar to 1,440-bar realised volatility. |
-| `range_pos` | Close within its trailing 300-bar close range, centred on zero. |
-| `pd_range_pos` | Close within the previous completed session's high/low range, centred on zero. |
-| `pd_high_dist` | Distance above the previous completed session high, divided by its range. |
-
-The range scale uses the 48-bar mean relative high-low range, rescaled by the
-current close. It is not an exchange calendar or gap-aware true-range model.
-Generic log returns are differences of logarithms, avoiding an overflowing
-intermediate price ratio.
-
-The first eight columns use causal expanding Welford statistics and a +/-5
-clamp. Range position is bounded; previous-session distances use a +/-2 clamp.
-Warmup is at least **1,740 observed bars** and requires a completed previous
-session. Lookbacks count observations, not calendar minutes. Changing the bar
-interval changes the model's time horizons.
-
-The environment appends current position, unrealised P&L in trailing bar-range
-units, and transformed bars held. Generic observations therefore have fourteen
-columns. Agents bind named features, not fixed offsets.
-
-### 3.2 Binance `binance-v1` profile
-
-The v1 profile has twenty base features: the price features above plus
-aggressor flow, trade-count activity, hourly activity surprise, two harmonics
-of UTC time of day and day-of-week sine/cosine. Position state makes
-twenty-three observation columns. Its UTC-session and continuous-bar
-normalisation/warmup semantics are preserved for reproduction.
-
-### 3.3 Causality guarantee
-
-Indicators consume one completed bar at a time and own only past state.
-Previous-session levels become available at rollover, never before that
-session is complete. Features at decision `t` do not read the return earned
-after `t`. Expanding statistics are causal; no complete test window is fitted
-as a preprocessing dataset.
-
-`cli audit` recomputes features on prefixes at eight probes and compares them
-with the full series. It carries the same format, metadata and truncated
-session IDs into each prefix. Any future read must fail. Both profiles have
-been tested with deliberately injected one-bar look-ahead; see the experiment
-record.
-
-## 4. Position prediction and learning
-
-Actions are target positions `{short=-1, flat=0, long=1}`. A decision uses the
-completed bar's features and current position. Its payoff is the signed log
-return from that close to the next observed close. It is not available at the
-bar-open timestamp stored in the data.
-
-For the generic path:
-
-```text
-gross = position * (log(next_close) - log(close))
-one_way_cost = round_trip_bps / 2 / 10000 + slippage_bps / 10000
-reward = gross - one_way_cost * abs(position_change)
-         - holding_penalty * abs(position)
-```
-
-Episodes start flat and finish flat. Generic training rewards and reported
-costs both include terminal liquidation. The holding penalty regularises
-learning; it is not a substitute for funding or an actual carrying-cost ledger.
-v1 retains its reproduction training convention; reported metrics include
-liquidation costs in both formats.
-
-Fills are an explicit close-plus-slippage assumption. No execution price is
-chosen from the same bar's high/low. The generic path rejects
-`--cost-activity`, which requires unavailable trade counts. The v1 path
-supports causal trade-count-scaled costs.
-
-| Agent | Policy |
-|---|---|
-| `flat`, `long`, `short` | Constant position baselines. |
-| `random` | Seeded random target changes with probability 0.02 per bar. |
-| `crossover` | Long above `trend_fast > 0.5`, short below -0.5, otherwise hold. |
-| `breakout` | Long above the previous completed session high, otherwise flat. |
-| `qtable` | Tabular Q-learning over 225 trend/return/volatility/position states. |
-| `dqn` | Double DQN with replay, a target network, Huber derivatives and Adam. |
-| ensemble | Vote of the configured seeds, holding the current position on a tie. |
-
-The native default is `dqn`, not an assertion that it is the best predictor.
-Constants and rules must be beaten out of sample before additional complexity
-is justified. Seeds are trained side by side; seed 0 is the fixed saved-policy
-choice, not a seed selected on test performance.
-
-Features, rewards, replay and metrics are binary64. The DQN uses a move-only
-adapter over libnncpu's mlp library with finite/range/underflow-checked binary32
-conversions. Its contract is `cmlp-f32-scalar-he-splitmix64-v1`: scalar kernels,
-He/Xavier initialisation, deterministic nonzero seed mapping and Adam with
-global norm clip 10. `mlp_backward` sums the samples' gradients; `mlp_step`
-takes their mean over every sample since the last step, clips its global L2
-norm, then applies Adam. Its checkpoints (magic `CMLP` v1, with a CRC-32)
-retain optimiser state. SPQN checkpoints and incompatible library revisions are
-explicitly rejected. Run manifests record the contract with
-`dqn_model_format=CMLP-v1-binary32` and `libcmlp_revision`, the pinned libnncpu
-revision; these keep the library's former name, libcmlp, on purpose, so
-existing runs still read back.
-
-DQN runs and `weights.bin` checkpoints made before libnncpu, with the original
-libmlp library, which is no longer available, neither load nor reproduce bit
-for bit: their `libcmlp_revision` names that library, so `verify` refuses them
-(exit 2) rather than rerunning them under another implementation. Rule and
-tabular runs are unaffected.
-
-## 5. Evaluation
-
-Walk-forward folds contain train, optional validation and test windows, with
-configurable gaps. All lengths count observed bars. Use a nonzero `--valid`
-window for parameter selection; the test table is scored and reported, not
-searched. Compare actual calendar spans when changing interval or market.
-Choose the gap to match the experiment's dependency/purge requirements rather
-than assuming any positive gap eliminates overlapping lookbacks.
-
-Every run includes:
-
-- Constant/rule baselines, individual seeds and their ensemble.
-- Costs at 1, 2, 5 and 10 bps, plus the requested cost if different.
-- Shuffled-return and rotated-timing headline controls.
-- Per-fold and pooled metrics; validation metrics when requested.
-
-For generic data, the shuffled control only exchanges returns having the same
-elapsed duration, so an overnight return is not substituted for an intraday
-one. The timing control counter-rotates the actual scored returns against the
-unchanged position/cost sequence. This preserves bar exposure, turnover and
-recorded costs, includes every scored transition and never constructs a
-return across a gap between pooled folds. Eight offsets provide the reported
-median-by-Sharpe rotation.
-
-These are diagnostic nulls, not simulated executable alternative strategies.
-They do not establish exchangeability across every regime or model costs that
-the environment omits. The v1 controls retain their recorded convention.
-If the shuffled control beats the real headline outright, `walk` exits 1.
-
-Metrics include cumulative net/gross log return, cost paid, annualised log
-return, Sharpe, Sortino, log drawdown, turnover, hit rate and exposure by side.
-When gross is not positive, the console's cost/gross share is undefined and
-prints `-`, not a misleading zero.
-
-The console also prints each variant's **break-even round-trip cost**: costs
-are linear in the cost-scaled position units charged (entries, switches and
-liquidations), so the rate consuming the whole gross is exact for flat,
-slipped and activity-scaled models alike. It prints `-` when no nonnegative
-cost pays. The headline is then split by UTC calendar year, or by month when
-the scored span lies within one year, showing the underlying market return,
-net, break-even, and a rotated timing control confined to that period. The
-periods partition the pooled headline exactly. A result carried by one period,
-or decaying across them, is visible without post-processing; the split is a
-diagnostic, never a basis for selecting a period. These console figures are
-derived from in-memory logs and do not change any artifact.
-
-For generic files, annualisation uses the effective scored observation rate:
-number of scored transitions divided by their summed elapsed durations,
-scaled to a 365.25-day year. Overnight time counts; unscored train/purge gaps
-do not. Sharpe is descriptive sample scaling, not a forecast or a
-heteroskedasticity correction. Exposure fractions count observed bars, not
-wall-clock time. v1 retains continuous-interval annualisation.
-
-## 6. Pattern studies
-
-`cli patterns` measures forward drift and previous-direction momentum by
-bucket, against a block-permutation maximum-statistic null. It reports both
-sample halves. `PAYS` requires significance and a position that persists long
-enough to cover the selected round-trip cost; a high t-statistic alone is not
-an edge.
-
-Generic data supports previous-session high/low/close distances and range
-position. Flow, activity, VWAP, impact and UTC-seasonality groupings are
-explicitly unavailable. An explicit `--block N` in observed bars is required;
-there is no inferred 24-hour session. Permutations that cannot move the tested
-grouping, or lack two complete blocks, are `UNTESTED`.
-
-The Binance profile also supports the UTC/participant groupings, with a
-default block of one day of bars. Whole-day blocks cannot test hour-of-day
-effects on a regular series; use a justified alternative block for that study.
-
-## 7. Run artifacts and verification
-
-Each run owns a new directory under the requested output root:
-
-| Artifact | Contents |
-|---|---|
-| `manifest.txt` | Config, seeds, data hash, format, feature names/profile, normalisation and prediction/timing contracts. |
-| `metrics.csv` | Variant, seed, cost, fold and performance metrics. |
-| `equity.csv` | Bar time, price, out-of-sample ensemble position, gross, cost and cumulative net log return. |
-| `learning.csv` | Learner episode reward, exploration and loss, when training occurs. |
-| `policy.csv` / `weights.bin` | First-seed learned policy, where applicable. |
-
-Generic manifests also record source, currency, calendar, price basis,
-availability flags, execution/carry limitations and control conventions.
-Generic price output preserves binary64 significant digits rather than
-rounding very small prices to zero.
-
-`verify` re-hashes the bars and metadata, validates feature meanings as well
-as dimensions, and checks the prediction and market contracts before rerunning
-the configuration under a separate `verify` root. Older v1 runs without the
-new feature metadata use the reproduction path; DQN numerical/library checks
-still apply. Completing is not reproducing: `verify` then compares the rerun's
-`metrics.csv`, `equity.csv`, `learning.csv`, `policy.csv` and `weights.bin`
-byte for byte with each recorded one present, and exits 1 if any differs.
-A recorded run without `metrics.csv` has nothing to verify and is an error.
-
-`report` prints the manifest and pooled metric rows. `list` discovers runs.
-Unknown options, malformed values, incompatible contracts and unavailable
-required fields are errors. Exit codes: 0 completed, 1 failed causality,
-control or reproduction, 2 invalid input or runtime error, including a failed
-artifact write. No exception crosses the CLI boundary.
-
-There is no standalone saved-model inference command: position predictions
-are generated within the offline walk-forward evaluation. The viewer does not
-recompute them.
-
-## 8. Viewer
-
-The libdesktop viewer draws price, position bands, equity and an overview strip.
-Drag to pan, wheel to zoom, shift-wheel to scroll, and use the mini-map or
-Home/End/arrow keys to navigate. It is a `ui::shell` application on Windows and
-Linux: the chart is one element, drawn as pixels into a picture, labelled over
-it, and scaled with the window's DPI, with a cached overview and no system calls
-of its own.
-
-Equity rows join to bars by **exact timestamps**, not arithmetic slot indices.
-The generic readout includes currency, calendar and price basis and preserves
-small-price visibility. Missing bars, missing runs and invalid options produce
-visible diagnostics. `--offscreen` paints without opening a desktop window,
-reports what it painted and exits. `-mcp` serves the window to an agent
-([mcp.md](mcp.md)): what it shows, the loaded bars with the run's positions and
-equity, and a chosen range of bars, all read-only.
-
-## 9. Build and validation
-
-[README](../README.md#building-and-testing) gives the commands. Release keeps
-`/fp:precise` and `/arch:AVX2`, and GCC never contracts or reorders floating
-point; there is no nondeterministic RNG path.
-
-`.\dd.ps1 test` (`./dd test` on Linux) builds and tests both configurations:
-network, market contract, generic predictor, publication, acquisition, legacy
-agents/causality, the Binance provider, storage, two offscreen viewer suites
-and the viewer's two agent-session suites. Fixtures and outputs stay under
-isolated project-local test artifacts; nothing reaches the network.
-
-Checks cover malformed/gapped inputs, optional volume, session rollover,
-schema/metadata tampering, terminal costs, deterministic agents, cost curves,
-exact legacy baselines, prefix audits and exact viewer alignment. Controlled
-faults must fail before their corresponding checks are accepted as evidence.
-
-The DQN's recorded `libcmlp_revision` is the pinned libnncpu commit. A build
-from a sibling checkout (`DD_SIBLINGS`, on by default) compiles whatever that
-checkout holds, so runs meant as a record are made with `-DDD_SIBLINGS=OFF`.
-
-## 10. Scope limits
-
-- Positive-price OHLC data, one instrument per run; no close-only or
-  zero/negative-price return contract.
-- No live feeds, brokerage, order routing, portfolio construction or
-  multi-instrument training.
-- No automatic exchange calendar, timezone conversion, data-quality repair or
-  generic resampling.
-- No funding, stock borrow, financing, dividends, contract rolls, margin,
-  liquidity/capacity model or short-sale restrictions. Source adjustments and
-  corporate actions must be understood before interpreting returns.
-- No supervised price/return forecasting, calibrated probabilities or
-  uncertainty intervals.
-- No claim that crypto findings transfer to equities, FX or commodities.
-
-A generic input interface is useful precisely because it allows those
-hypotheses to be tested honestly. It is not a substitute for the tests.
+# price-app design
+
+price-app follows dd's rules for [memory](../../dd/docs/memory.md), [threads](../../dd/docs/threads.md),
+[applications](../../dd/docs/apps.md) and [tests](../../dd/docs/testing.md). This document holds what is particular to
+it: what each part owns, the files it writes, the evaluation contract every run is held to, and how it reaches the
+network.
+
+## The parts
+
+| Part | What it does |
+| --- | --- |
+| Acquisition | `cli download` fetches Binance's public archives, checks each against its SHA-256 sidecar and publishes it beside what is already there. |
+| Bars and features | Binance trades or klines, or a generic OHLCV CSV, become an SPQB bar file; causal features are computed over it. |
+| Environment and agents | The trading environment, the rule agents, a Q-table and a DQN on libnncpu's mlp. |
+| Experiments | Walk-forward folds with baselines, a cost curve and controls; `patterns`, a study of bucketed drift; the metrics. |
+| Store | Plain files: SPQB bar files, a run directory per experiment and `.alpha` models. libcandledb holds the Alpaca viewer's cache. |
+| The CLI, `cli` | Parses a command, runs it on one thread and prints its result. |
+| The experiment viewer, `app` | Charts bars with a run's positions and equity, or replays a model over CSV data. It reads and never writes. |
+| The Alpaca viewer, `alpaca` | A read-only view of an Alpaca account, market data and SEC, FRED, CFTC and FINRA research, with an offline cache in libcandledb. |
+
+`cli` and `app` link `price_core`, the library of everything but the programs. The Alpaca viewer links `alpaca.c`
+and `common.c` alone: it shares no market model with the rest.
+
+## Data
+
+- **A series** (`pa_series`) owns its bars and, for generic data, one session id a bar, from the allocator it is given
+  at `pa_series_init`; `pa_series_move` hands them on, and `pa_series_free` returns them.
+- **A command** in the CLI owns its series, features, environment, agents and run writer, and frees them before it
+  returns. Nothing outlives a command but the files it wrote.
+- **A download** holds an archive, its checksum and its CSV in an arena; nothing reaches the disk before the checksum
+  and the ZIP have passed, and the publication's staging file is the only thing written.
+- **The experiment viewer** keeps one static `pa_viewer`: the loaded series, the model, the run's per-bar equity and
+  position, and the view's block. A replay result is one packed block, `pa_replay_result`, made by the job and copied
+  into the viewer's arrays when it arrives.
+- **The Alpaca viewer** keeps one static `alpaca_app` with the query, the last snapshot and the views. A request's
+  result is one block, `job_result`, holding an account or a snapshot. Its keys live in an arena of their own that
+  `fetch_online` frees before it returns, with the responses' arena.
+
+## Threads
+
+The CLI starts no thread: a walk, a fit and a download run on the caller's.
+
+Each viewer makes a pool of one thread with one strand (`sys_tasks_create`, `sys_strand_start`) and posts one job at
+a time, while `busy` disables the controls that would change what the job reads. The job posts its result as one block
+to the view with the view's generation (`pf_post_block`), and the view checks the block with `dd_block_check` before
+reading it. The experiment viewer drops a result whose generation is stale. A replay asked for on the command line,
+before the window exists, runs on the caller's thread.
+
+## Acquisition and publication
+
+- An archive's URL is built from its market (`spot`, `futures/um`, `futures/cm`), period, kind, symbol and date under
+  `https://data.binance.vision/data/`; the sidecar is the same URL followed by `.CHECKSUM`.
+- The digest is checked before the ZIP is opened. A missing ZIP is `DD_NOT_FOUND`, which `--skip-missing` may pass
+  over; a missing sidecar is `DD_CHANGED`, which nothing passes over, so an archive is never read unverified.
+- The ZIP must hold one regular member, stored or deflated (ZIP64 allowed), whose CRC and sizes agree with every
+  record that names them. zlib inflates it in memory, within `--max-archive-bytes`, `--max-csv-bytes` and
+  `--max-rows`; a window larger than 3660 archives is refused before the first request.
+- `pa_publish_download` writes a file through `destination.lock`, held and never deleted, and `destination.part`,
+  created exclusively and flushed, then moves it into place. With `--force` the file it replaces is kept as
+  `destination.previous`, which must not exist already; without it an existing file is kept.
+- `--fixtures DIR` reads archives from a directory instead of the network, and never falls back to it. The tests
+  that drive `cli download` link `tests/no_network_transport.c` in place of `transport.c`, so they cannot reach it.
+
+## Bars and features
+
+An SPQB file is the magic `SPQB`, a version, the interval in milliseconds, the bar count and the symbol, then the bars
+as the 72-byte `pa_bar`, written verbatim. Version 1 is Binance's: bars aggregated from trades or klines on a UTC
+clock, an empty slot carrying the previous close. Version 2 is generic: it adds the source, currency, calendar, price
+basis and whether volume is present, and one session id a bar. The data hash, `pa_hash_bars`, is FNV-1a over the
+symbol, interval and bars, and for version 2 over the metadata and sessions too, so changing the calendar or currency
+changes the identity. The writer checks what the reader checks, so no file is made that a reader would refuse: times
+increase without overlapping, prices are finite and positive with low <= open/close <= high, and version 1's flows and
+trade counts are nonnegative. Bars stay in this file rather than in libcandledb, whose faster scan is too small a gain
+to pay for a second format ([experiments.md](experiments.md#storage)).
+
+A generic CSV is `time,open,high,low,close`, with `volume` and `session` optional, time being the bar's open in UTC
+epoch milliseconds. With `--calendar utc` the session is the UTC date; any other calendar must supply session ids. The
+importer keeps gaps as gaps and invents no bars or flow.
+
+Two feature profiles:
+
+| Profile | Columns |
+| --- | --- |
+| `ohlc-v1`, generic | 11: `ret_1`, `ret_5`, `ret_15`, `ret_60`, `ret_300`, `trend_fast`, `trend_slow`, `vol_ratio`, `range_pos`, `pd_range_pos`, `pd_high_dist` |
+| `binance-v1` | 20: the price columns, with `flow`, `activity`, `activity_surprise`, two harmonics of the time of day and the day of the week |
+
+The environment appends the position, its unrealised result and how long it has been held. Normalisation is causal and
+expanding, clamped at ±5, with the previous session's distances clamped at ±2. Warmup is 1740 bars, the long
+volatility window plus the range window, and the previous session's levels exist only once that session has closed.
+Lookbacks count bars, not time, so changing the interval changes every horizon.
+
+## The evaluation contract
+
+- **Causality**: the decision at bar t is made from bar t's close and earns the return from t to t+1. `cli audit`
+  recomputes every feature over prefixes ending at eight probes and requires the value at each probe to be unchanged.
+- **Execution**: `walk` fills at the decision bar's close, plus `--slippage-bps`. `fit` defaults to the next bar's
+  open, which a policy can reach; `--fill same-close` is optimistic and the CLI says so. Costs are round trip:
+  `--cost-bps` is halved for each change of position, and liquidation at the end of an episode is charged.
+- **Agents**: `flat`, `long` and `short` hold one position; `random` changes it with probability 0.02 a bar;
+  `crossover` follows `trend_fast` beyond ±0.5; `breakout` is long above the previous session's high; `qtable` learns
+  over 225 states; `dqn` is a double DQN with replay, a target network, Huber loss and Adam, its gradient clipped at
+  10. The ensemble is the vote of the seeds and holds its position on a tie: a split vote is no opinion.
+- **Evidence**: every walk reports the baselines, each seed and the ensemble at 1, 2, 5 and 10 bps, a shuffled-returns
+  control (shuffled only among returns of the same elapsed duration on generic data) and a rotated-timing control, the
+  median by Sharpe of eight rotations. If the shuffled control's ensemble Sharpe exceeds the real one's and 0.5, the
+  walk prints `FAILED CONTROL` and exits 1. The console adds each variant's break-even cost and the headline by year.
+- **Selection**: parameters are chosen on `--valid`; the saved policy is the first seed, fixed before any test window
+  is scored.
+- **Annualisation**: generic data counts the scored transitions over their elapsed time on a 365.25-day year; Binance
+  data counts its continuous interval.
+
+## Runs and reproduction
+
+A run is a new directory, `<agent>-<stamp>-m<ms>-s<seed>`, under `--out`, refused if it exists. It is text first, so
+it reads without the program: `manifest.txt` (`key=value`), `metrics.csv`, `equity.csv`, `learning.csv` and the first
+seed's `policy.csv` (Q-table) or `weights.bin` (DQN). The manifest records the agent, the evaluation contract
+(`fold-trades-matched-random-v2`), the bar format and feature profile, the decision time and horizon, the data hash,
+the seeds, windows, costs and hyperparameters, and `dependency_manifest_sha256`, the hash of the pins. A DQN run also
+records `dqn_numerics`, `dqn_model_format` and `libcmlp_revision`, the pinned libnncpu commit; `verify` reads that key
+back by that name. Real numbers are written to 17 significant digits, so they read back exactly.
+
+`cli verify` re-hashes the bars (`DATA CHANGED`, exit 1), checks the contracts and the DQN's numerics and revision
+(exit 2 on a mismatch), re-runs the configuration under `<root>/verify` and compares every artifact byte for byte
+(`NOT REPRODUCED`, exit 1). A reproduction needs the pinned build: `-DDD_SIBLINGS=OFF`. Determinism rests on
+`pa_rng` seeded from the configuration, binary64 everywhere but the DQN, the DQN's checked binary32 conversion in
+`network.c`, and the compiler flags in `price_options`.
+
+## Models and replay
+
+`cli fit` trains one DQN on the first `--train-percent` of a CSV's bars and writes one `.alpha` file, refusing an
+existing one. The file is one line of text, `ALPHA1|ohlc-v1|` and then, separated by `|`, the fill contract
+(`short-flat-long-next-open-v1` or `short-flat-long-next-close-v1`), the numerics, the interval, the time of the last
+training bar, the cost, the slippage, the switch margin, the calendar, the symbol and the training bars' hash; the
+network's mlp checkpoint follows. A checkpoint is written to a temporary file beside its path, flushed and moved into
+place, and is never written over.
+
+`pa_model_replay` replays a model over a series with the same interval and calendar: features warm up on earlier bars,
+and decisions start after the training cutoff unless `--all` asks for every date. `cli simulate` prints the result,
+with `--baseline` replaying a rule under the same contract and `--controls` the medians of the controls; the viewer
+charts it.
+
+## The experiment viewer
+
+`app` opens a model with CSV data (`--model`, `--data`, `--simulate`, `--all`) or SPQB bars with a run (`--bars` or a
+path, `--run`); it refuses a mix of the two. Three charts, the price as candles, the position as a band and the equity,
+follow one another's range. A run's overlay is shown only if its data hash matches the bars, and its rows join the
+bars by exact timestamp; a malformed or truncated row rejects the whole overlay. `--offscreen` paints without a
+window, reports and exits, and `-mcp` serves the window to an agent ([mcp.md](mcp.md)).
+
+## The Alpaca viewer
+
+The viewer's modes are Market, SEC, FRED / ALFRED, CFTC and FINRA, with the account in a side view. Market and the
+account go to Alpaca; SEC and FRED go through libfindata's client; CFTC and FINRA parse a local CSV or TSV the user
+names, of at most 32 MiB, and reach no network. A successful market or research result is written to
+`market-research-v1.cdb` in the application's data folder, keyed by the FNV-1a hash of its mode, frame and input, and
+read back when a fetch fails or `--offline` is set; every entry is validated on reading. The account is never cached.
+`--demo`, `--offscreen` and agent mode use built-in data and touch neither the network nor the cache. Its use is in
+[alpaca.md](alpaca.md).
+
+## Network and credentials
+
+- Two programs reach the network: `cli download`, through `transport.c` over libdesktop's web client, and the Alpaca
+  viewer, through libfindata's system transport. Both send GET alone: the download's transport implements nothing
+  else, and the viewer clears the client's POST. One research script, `tools/download_equity_context.py`, does too.
+- The download names itself `price-app/1.0`, follows no redirect, checks every request with `fg_request_check`, and
+  stops a request after ten minutes or past `--max-archive-bytes`. It fetches archives one at a time.
+- The Alpaca viewer allows 8 seconds and 16 MiB a response. Its hosts are fixed: `api.alpaca.markets` (live) or
+  `paper-api.alpaca.markets` (paper, the default) for the account, `data.alpaca.markets` for market data, and
+  libfindata's own for SEC and FRED, where libfindata paces SEC's requests.
+- Keys never appear in source, tests or CI. The Alpaca viewer reads them from `--env <file>`, or from the nearest
+  `.env` found upward, for each request alone: `ALPACA_API_KEY` and `ALPACA_API_SECRET`, `SEC_USER_AGENT` (a name and
+  contact address, which SEC asks for) and `FRED_API_KEY`. They are never written to the cache or the log, and agent
+  mode reads none. The Binance archives need no key.
+- `tools/download_equity_context.py` reads the same two Alpaca keys from the file `--env` names and fetches five-minute
+  SIP bars from `data.alpaca.markets` with three workers, through no proxy and following no redirect. It waits 45
+  seconds for a response, and retries a dropped connection and HTTP 429, 500, 502, 503 and 504 after 1, 2, 4 and 8
+  seconds, or longer if `Retry-After`, or for 429 `X-RateLimit-Reset`, asks, each wait at most 90 seconds. It keeps a
+  CSV that exists, and publishes a new one only after its last page, through a `.part` file it flushes and hard-links
+  into place, which never overwrites.
+
+## Where this lives
+
+| Part | Files and symbols |
+| --- | --- |
+| Acquisition | `download.c` `pa_download_binance`; `binance.c` `pa_binance_download`; `publication.c` `pa_publish_download`; `transport.c` `pa_transport_open` |
+| Bars | `bars.c` `pa_write_bars`, `pa_read_bars`, `pa_hash_bars`, `pa_load_ohlcv_csv`; `cli.c` `pa_bars_ohlcv` |
+| Features | `features.c` `pa_build_features` |
+| Environment and agents | `env.c` `pa_env_step`; `agents.c` `pa_make_agent`; `network.c` `pa_checked_float`, `pa_network_save_prefixed` |
+| Experiments | `experiment.c` `pa_run_experiment`, `pa_write_manifest_entries`; `metrics.c` `pa_compute_metrics`; `patterns.c` |
+| Runs | `run.c` `pa_run_writer_open`, `pa_read_run_equity`; `cli.c` `pa_check_contracts`, `pa_compare_runs` |
+| Models | `model.c` `pa_model_train`, `pa_model_load`, `pa_model_replay` |
+| Experiment viewer | `app.c` `replay_job`, `replay_done`, `simulate` |
+| Alpaca viewer | `alpaca_app.c` `load_env`, `fetch_online`, `run_job`, `job_done`, `check_providers`; `alpaca.c` `pa_alpaca_cache_read`, `pa_alpaca_cache_write` |
+| Determinism | `common.h` `pa_rng`; `CMakeLists.txt` `price_options` |

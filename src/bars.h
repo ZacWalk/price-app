@@ -1,107 +1,130 @@
-#pragma once
+/* bars.h - the bar series: Binance trades and klines aggregated into bars, generic OHLCV CSV, and the SPQB bar file. */
 
-#include <string>
-#include <vector>
+#ifndef PA_BARS_H
+#define PA_BARS_H
 
 #include "common.h"
 
-struct bar
+typedef struct pa_bar
 {
-	int64_t time = 0; // open time, epoch ms
-	double open = 0.0;
-	double high = 0.0;
-	double low = 0.0;
-	double close = 0.0;
-	double volume = 0.0;     // base asset traded
-	double quote = 0.0;      // quote asset traded
-	double buy_volume = 0.0; // base asset bought by the aggressor
-	int32_t trades = 0;
-	int32_t filled = 0; // 1 when the interval had no trades
-};
+	int64_t time; /* open time, epoch ms */
+	double open;
+	double high;
+	double low;
+	double close;
+	double volume;     /* base asset traded */
+	double quote;      /* quote asset traded */
+	double buy_volume; /* base asset bought by the aggressor */
+	int32_t trades;
+	int32_t filled; /* 1 when the interval had no trades */
+} pa_bar;
 
-static_assert(sizeof(bar) == 72, "bar layout is written to disk verbatim");
+_Static_assert(sizeof(pa_bar) == 72, "the bar layout is written to disk verbatim");
 
-struct market_info
+#define PA_MARKET_TEXT 257
+
+typedef struct pa_market
 {
-	std::string source = "binance";
-	std::string currency = "unspecified";
-	std::string calendar = "utc";
-	std::string price_basis = "raw";
-	bool volume_available = true;
-};
+	char source[PA_MARKET_TEXT];
+	char currency[PA_MARKET_TEXT];
+	char calendar[PA_MARKET_TEXT];
+	char price_basis[PA_MARKET_TEXT];
+	bool volume_available;
+} pa_market;
 
-struct bar_series
+/* binance, unspecified, utc, raw, with volume. */
+void pa_market_default(pa_market* m);
+
+typedef struct pa_series
 {
-	int64_t interval_ms = 1000;
-	std::string symbol;
-	std::vector<bar> bars;
-	bool generic = false;
-	market_info market;
-	std::vector<int64_t> sessions;
+	int64_t interval_ms;
+	char symbol[PA_MARKET_TEXT];
+	pa_bar* bars;
+	size_t count;
+	size_t cap;
+	bool generic;
+	pa_market market;
+	int64_t* sessions; /* count of them when generic */
+	size_t sessions_cap;
+	const dd_allocator* alloc;
+} pa_series;
 
-	bool empty() const { return bars.empty(); }
-	size_t size() const { return bars.size(); }
-	int64_t session(const size_t i) const { return generic ? sessions.at(i) : bars[i].time / 86400000; }
-};
+/* An empty series of 1 s bars with the default market. */
+void pa_series_init(pa_series* s, const dd_allocator* alloc);
+void pa_series_free(pa_series* s);
+/* Moves from into to, freeing what to held; from is left empty. */
+void pa_series_move(pa_series* to, pa_series* from);
+bool pa_series_push(pa_series* s, const pa_bar* b);
+bool pa_series_push_session(pa_series* s, int64_t session);
 
-size_t bar_index_at_time(const bar_series& series, int64_t time);
-const char* bar_format_name(const bar_series& series);
-bool load_ohlcv_csv(const std::string& path, bar_series& series, std::string* error);
-
-// Streams one Binance daily trades CSV into the builder. Returns rows parsed.
-class bar_builder
+static inline int64_t pa_series_session(const pa_series* s, size_t i)
 {
-public:
-	explicit bar_builder(int64_t interval_ms);
+	return s->generic ? s->sessions[i] : s->bars[i].time / 86400000;
+}
 
-	void push(int64_t time_ms, double price, double qty, double quote, bool buyer_is_maker);
+/* The index of the bar opening at time, or count when none does. */
+size_t pa_bar_index_at_time(const pa_series* s, int64_t time);
+const char* pa_bar_format_name(const pa_series* s);
 
-	// Merges an already-complete source bar, so a fine-grained kline file can be
-	// aggregated to any wider interval by the same code path. A kline that does
-	// not follow the previous one is refused, never merged into the open bar.
-	bool push_bar(const bar& source);
+/* Reads a generic OHLCV CSV into s, whose interval, symbol and market (calendar above all) it keeps. */
+dd_status pa_load_ohlcv_csv(const char* path, pa_series* s, dd_error* err);
 
-	// Whether a source file starting at this time follows what was already read.
-	bool continues(const int64_t time_ms) const { return time_ms >= last_time_; }
-
-	void finish();
-
-	std::vector<bar>& bars() { return bars_; }
-	int64_t interval() const { return interval_ms_; }
-
-private:
-	void open_bar(int64_t slot, double price);
-	void close_bar();
-	void advance(int64_t slot, double price);
-
-	int64_t interval_ms_ = 1000;
-	int64_t slot_ = -1;
-	int64_t last_time_ = INT64_MIN;
-	bar current_ = {};
-	bool open_ = false;
-	std::vector<bar> bars_;
-};
-
-enum class csv_kind
+/* Trades or klines into bars of one interval. */
+typedef struct pa_builder
 {
-	unknown,
-	trades,
-	klines
-};
+	int64_t interval_ms;
+	int64_t slot;
+	int64_t last_time;
+	pa_bar current;
+	bool open;
+	pa_bar* bars;
+	size_t count;
+	size_t cap;
+	bool failed;   /* memory ran out */
+	bool overflow; /* a bar would count more trades than an int32 holds */
+	const dd_allocator* alloc;
+} pa_builder;
 
-csv_kind detect_csv_kind(const std::string& path);
+void pa_builder_init(pa_builder* b, int64_t interval_ms, const dd_allocator* alloc);
+void pa_builder_free(pa_builder* b);
+void pa_builder_push(pa_builder* b, int64_t time_ms, double price, double qty, double quote, bool buyer_is_maker);
+/* Merges an already-complete source bar, so a fine-grained kline file can be aggregated to any wider interval by the
+   same code path. A kline that does not follow the previous one is refused, never merged into the open bar. */
+bool pa_builder_push_bar(pa_builder* b, const pa_bar* source);
+/* Whether a source file starting at this time follows what was already read. */
+static inline bool pa_builder_continues(const pa_builder* b, int64_t time_ms)
+{
+	return time_ms >= b->last_time;
+}
+void pa_builder_finish(pa_builder* b);
+/* Moves the bars into s's bars, leaving the builder empty. */
+void pa_builder_take(pa_builder* b, pa_series* s);
 
-size_t load_trades_csv(const std::string& path, bar_builder& builder, std::string* error);
+typedef enum pa_csv_kind
+{
+	PA_CSV_UNKNOWN,
+	PA_CSV_TRADES,
+	PA_CSV_KLINES,
+} pa_csv_kind;
 
-// Binance kline columns carry taker buy volume and trade count, so a kline file
-// produces the same bar as the raw trades it was aggregated from.
-size_t load_klines_csv(const std::string& path, bar_builder& builder, std::string* error);
+pa_csv_kind pa_detect_csv_kind(const char* path, const dd_allocator* alloc);
 
-// The interval a kline file was published at, from its first row's open and
-// close times; 0 when no row carries both.
-int64_t kline_interval_ms(const std::string& path);
+/* Streams one Binance trades CSV into the builder; *rows is how many rows were read. A failure leaves an error. */
+dd_status pa_load_trades_csv(const char* path, pa_builder* b, size_t* rows, dd_error* err);
 
-bool write_bars(const std::string& path, const bar_series& series, std::string* error);
-bool read_bars(const std::string& path, bar_series& series, std::string* error);
+/* Binance kline columns carry taker buy volume and trade count, so a kline file produces the same bar as the raw trades
+   it was aggregated from. */
+dd_status pa_load_klines_csv(const char* path, pa_builder* b, size_t* rows, dd_error* err);
 
-uint64_t hash_bars(const bar_series& series);
+/* The interval a kline file was published at, from its first row's open and close times; 0 when no row carries both. */
+int64_t pa_kline_interval_ms(const char* path, const dd_allocator* alloc);
+
+/* Writes s to a new file at path. A series the reader would refuse is refused before anything is written; a file
+   already there is refused with DD_EXISTS and left as it is; a write that fails removes the file it made. */
+dd_status pa_write_bars(const char* path, const pa_series* s, dd_error* err);
+/* Reads and checks a bar file: a record that breaks the format's rules is refused, never handed on. */
+dd_status pa_read_bars(const char* path, pa_series* s, dd_error* err);
+
+uint64_t pa_hash_bars(const pa_series* s);
+
+#endif

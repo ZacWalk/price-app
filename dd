@@ -18,8 +18,10 @@ Commands:
   test          Build and run CTest for Debug and Release
   test-debug    Build and run CTest for Debug
   test-release  Build and run CTest for Release
-  run           Build Release and run the CLI (its arguments follow the command)
-  app           Build Release and open the viewer (its arguments follow the command)
+  asan          Build Debug with AddressSanitizer and fatal UBSan, then run CTest
+  alpaca        Build Release and open the read-only Alpaca viewer
+  view          Build Release and inspect saved RL model behaviour (alias: app; CPU default)
+  train         Build Release and run the experiment CLI (alias: run)
   clean         Remove build directories for this OS
   fmt           Run clang-format on repo sources
   help          Show this help
@@ -52,8 +54,10 @@ case "$cmd" in
     test)         test_cfg debug "$@" && test_cfg release "$@" ;;
     test-debug)   test_cfg debug "$@" ;;
     test-release) test_cfg release "$@" ;;
-    run)          build_cfg release && exec "./build/$os-release/cli" "$@" ;;
-    app)          build_cfg release && exec "./build/$os-release/app" "$@" ;;
+    asan)         test_cfg asan "$@" ;;
+    train|run)    build_cfg release --target price_cli && exec "./build/$os-release/cli" "$@" ;;
+    view|app)     build_cfg release --target price_app && exec "./build/$os-release/app" "$@" ;;
+    alpaca)       build_cfg release --target alpha_alpaca && exec "./build/$os-release/alpaca" "$@" ;;
     clean)        rm -rf "build/$os-debug" "build/$os-release" ;;
     fmt)          find src tests -type f \( -name '*.h' -o -name '*.c' -o -name '*.cpp' \) -print0 2>/dev/null | xargs -0 -r clang-format -i ;;
     *)

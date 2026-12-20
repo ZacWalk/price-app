@@ -99,6 +99,16 @@ foreach ($name in @('flat', 'long', 'short', 'random', 'crossover', 'breakout', 
         $headline.time_short -eq $rotated.time_short) "$name rotation changed count, costs, turnover or exposure"
     Check (@($metrics | Where-Object { $_.variant -eq 'ensemble' -and $_.fold -eq '-1' } |
         Select-Object -ExpandProperty cost_bps -Unique).Count -eq 4) "$name cost curve missing"
+    $curve = @($metrics | Where-Object { $_.variant -eq 'ensemble' -and $_.fold -eq '-1' })
+    foreach ($row in $curve) {
+        Check ($row.gross_return -eq $headline.gross_return -and $row.turnover -eq $headline.turnover -and
+            $row.time_long -eq $headline.time_long -and $row.time_short -eq $headline.time_short) "$name cost curve changed trades"
+    }
+    if ($name -eq 'long') {
+        $folds = @($metrics | Where-Object { $_.variant -eq 'ensemble' -and $_.fold -ne '-1' })
+        Check ([int]$headline.trades -eq $folds.Count) 'pooled trades merged fold liquidations'
+        Check ([Math]::Abs([double]$headline.turnover - 2.0 * $folds.Count / [double]$headline.bars) -lt 0.000001) 'turnover omitted entries or liquidations'
+    }
     $lines = $walked -split '\r?\n'
     $at = [array]::IndexOf($lines, ($lines | Where-Object { $_ -like 'By calendar *' } | Select-Object -First 1))
     $periods = @()
@@ -125,7 +135,7 @@ foreach ($name in @('flat', 'long', 'short', 'random', 'crossover', 'breakout', 
             $output -match 'NOT REPRODUCED') "verify accepted altered metrics:`n$output"
         [IO.File]::WriteAllBytes($metricsPath, $bytes)
         $manifestPath = Join-Path $a.FullName 'manifest.txt'
-        foreach ($key in @('feature_profile', 'feature_schema', 'normalisation', 'calendar', 'currency', 'execution')) {
+        foreach ($key in @('feature_profile', 'feature_schema', 'normalisation', 'calendar', 'currency', 'execution', 'evaluation_contract')) {
             [IO.File]::WriteAllText($manifestPath, ($manifest -replace "(?m)^$key=.*$", "$key=unknown"))
             $output = Invoke-Cli @('verify', '--run', $a.Name, '--root', $first) @(2)
             Check ($output -match 'mismatch') "verify accepted a different $key contract"
@@ -133,6 +143,11 @@ foreach ($name in @('flat', 'long', 'short', 'random', 'crossover', 'breakout', 
         [IO.File]::WriteAllText($manifestPath, $manifest)
     }
 }
+$precisionRoot = Join-Path $root 'precision'
+$null = Invoke-Cli ($walk + @('--agent', 'long', '--cost-bps', '12.345678945', '--out', $precisionRoot)) @(0, 1)
+$precisionRun = Get-ChildItem $precisionRoot -Directory | Select-Object -First 1
+$output = Invoke-Cli @('verify', '--run', $precisionRun.Name, '--root', $precisionRoot) @(0, 1)
+Check ($output -match 'recorded artifacts byte-identical' -and $output -notmatch 'DIFFERS') "full-precision configuration did not verify:`n$output"
 $output = Invoke-Cli ($walk + @('--agent', 'flat', '--out', (Join-Path $root 'invalid-cost'), '--cost-activity', '1')) @(2)
 Check ($output -match 'trade count' -and -not (Test-Path (Join-Path $root 'invalid-cost'))) 'generic costs silently invented trade counts'
 Write-Output "$script:checks generic predictor checks passed; synthetic inputs only"

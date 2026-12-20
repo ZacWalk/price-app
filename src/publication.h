@@ -1,16 +1,37 @@
-#pragma once
+/* publication.h - publishing a verified download: reserved, staged, backed up and moved into place, never replacing a
+   file it was not told to. */
 
-#include <cstddef>
-#include <filesystem>
+#ifndef PA_PUBLICATION_H
+#define PA_PUBLICATION_H
 
-enum class publication_phase
+#include "common.h"
+
+typedef enum pa_publication_phase
 {
-	reserved,
-	staged,
-	backed_up
-};
-using publication_observer = void (*)(void*, publication_phase);
+	PA_PUBLICATION_RESERVED,
+	PA_PUBLICATION_STAGED,
+	PA_PUBLICATION_BACKED_UP
+} pa_publication_phase;
 
-// Observer is an internal test seam; CLI callers never install one.
-void publish_download(const std::filesystem::path& destination, const char* bytes, size_t size, bool force,
-                      publication_observer observer = nullptr, void* context = nullptr);
+/* An internal test seam; the CLI never installs one. A failure stops the publication where it stands. */
+typedef dd_status (*pa_publication_observer)(void* context, pa_publication_phase phase, dd_error* err);
+
+/* Writes bytes to destination through destination.lock (held, never deleted), destination.part (created exclusively
+   and flushed) and, when force replaces a file, destination.previous, which must not already exist. */
+dd_status pa_publish_download(const char* destination, dd_view_u8 bytes, bool force, pa_publication_observer observer,
+                              void* context, dd_error* err);
+
+/* ---- The reservation, fenced in publication_win.c and publication_posix.c ---------------------------------------- */
+
+/* sys has no exclusive lock that holds on POSIX, and no open that refuses a link: an exclusive, link-refusing open of a
+   regular file, locked while it is held. */
+typedef struct pa_reservation
+{
+	intptr_t native;
+	bool open;
+} pa_reservation;
+
+dd_status pa_reservation_open(const char* path, pa_reservation* out, dd_error* err);
+void pa_reservation_close(pa_reservation* r);
+
+#endif

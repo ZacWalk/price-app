@@ -14,8 +14,11 @@ Commands:
   test          Build and run CTest for Debug and Release
   test-debug    Build and run CTest for Debug
   test-release  Build and run CTest for Release
-  run           Build Release and run the CLI (its arguments follow the command)
-  app           Build Release and open the viewer (its arguments follow the command)
+  asan          Build Debug with AddressSanitizer and run CTest
+  alpaca        Build Release and open the read-only Alpaca viewer
+  view          Build Release and inspect saved RL model behaviour (alias: app; CPU default)
+  train         Build Release and run the experiment CLI (alias: run)
+  vs            Open this folder in Visual Studio
   clean         Remove Windows build directories
   fmt           Run clang-format on repo sources
   env           Import the MSVC compiler environment into this shell
@@ -62,7 +65,10 @@ if ($cmd -eq 'env') {
 }
 
 function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
-    & $Exe @Arguments
+    if (($Arguments -like '-tool:*') -or '--check-account' -in $Arguments -or '--check-providers' -in $Arguments) {
+        & $Exe @Arguments | Write-Output
+    }
+    else { & $Exe @Arguments }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -80,14 +86,25 @@ function Test-Config([string]$BuildPreset, [string]$TestPreset, [string[]]$Extra
 Push-Location $PSScriptRoot
 try {
     switch ($cmd) {
+        'vs'           {
+            if ($rest.Count -gt 0) { throw 'vs does not accept arguments.' }
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio installer (vswhere.exe) not found.' }
+            $devenv = & $vswhere -latest -find 'Common7\IDE\devenv.exe'
+            if ($LASTEXITCODE -ne 0) { throw "vswhere failed with exit code $LASTEXITCODE." }
+            if (-not $devenv) { throw 'Visual Studio IDE not found. Build Tools alone cannot open a folder.' }
+            Start-Process -FilePath $devenv -ArgumentList ('"{0}"' -f $PSScriptRoot) -WorkingDirectory $PSScriptRoot
+        }
         'build'        { Build-Config 'debug' $rest; Build-Config 'release' $rest }
         'debug'        { Build-Config 'debug' $rest }
         'release'      { Build-Config 'release' $rest }
         'test'         { Test-Config 'debug' 'debug' $rest; Test-Config 'release' 'release' $rest }
         'test-debug'   { Test-Config 'debug' 'debug' $rest }
         'test-release' { Test-Config 'release' 'release' $rest }
-        'run'          { Build-Config 'release' @(); Invoke-Checked (Join-Path $PSScriptRoot 'exe\cli.exe') $rest }
-        'app'          { Build-Config 'release' @(); Invoke-Checked (Join-Path $PSScriptRoot 'exe\app.exe') $rest }
+        'asan'         { Test-Config 'asan' 'asan' $rest }
+        { $_ -in @('train', 'run') } { Build-Config 'release' @('--target', 'price_cli'); Invoke-Checked (Join-Path $PSScriptRoot 'exe\cli.exe') $rest }
+        { $_ -in @('view', 'app') }  { Build-Config 'release' @('--target', 'price_app'); Invoke-Checked (Join-Path $PSScriptRoot 'exe\app.exe') $rest }
+        'alpaca'       { Build-Config 'release' @('--target', 'alpha_alpaca'); Invoke-Checked (Join-Path $PSScriptRoot 'exe\alpaca.exe') $rest }
         'clean'        { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build\debug, build\release }
         'fmt'          {
             $cf = Get-Command clang-format -ErrorAction SilentlyContinue

@@ -1,84 +1,95 @@
-#pragma once
+/* env.h - the trading environment. The decision at bar t is made from information up to bar t's close and earns the
+ * return from t to t+1. That ordering is the whole causality guarantee. */
 
-#include <vector>
+#ifndef PA_ENV_H
+#define PA_ENV_H
 
 #include "bars.h"
 #include "common.h"
 #include "features.h"
 
-constexpr int ACTION_COUNT = 3;
+#define PA_ACTION_COUNT 3
 
-// 0 short, 1 flat, 2 long.
-inline int action_to_position(const int action)
+/* 0 short, 1 flat, 2 long. */
+static inline int32_t pa_action_to_position(int32_t action)
 {
 	return action - 1;
 }
-inline int position_to_action(const int position)
+
+static inline int32_t pa_position_to_action(int32_t position)
 {
 	return position + 1;
 }
 
-const char* action_name(int action);
+const char* pa_action_name(int32_t action);
 
-struct env_config
+typedef struct pa_env_config
 {
-	xfloat cost_bps = 5.0;      // round trip, so one-way is half of this
-	xfloat slippage_bps = 0.0;  // one-way, on top of cost; a fill is never at the close
-	xfloat cost_activity = 0.0; // >0 scales cost by how thin the bar is, 1 is inverse-proportional
-	xfloat hold_penalty = 0.0;
-	int episode_bars = 3600;
-};
+	double cost_bps;      /* round trip, so one-way is half of this */
+	double slippage_bps;  /* one-way, on top of cost */
+	double cost_activity; /* >0 scales cost by how thin the bar is, 1 is inverse-proportional */
+	double hold_penalty;
+	int32_t episode_bars;
+	bool next_open;
+} pa_env_config;
 
-// The decision at bar t is made from information up to bar t's close and earns
-// the return from t to t+1. That ordering is the whole causality guarantee.
-class env
+/* 5 bps, no slippage, no activity scaling, no hold penalty, 3600-bar episodes. */
+pa_env_config pa_env_config_default(void);
+
+typedef struct pa_env
 {
-public:
-	env(const bar_series& series, const feature_matrix& features, const env_config& config);
+	const pa_series* series;
+	const pa_features* features;
+	pa_env_config config;
 
-	void reset(int start, int end);
-	xfloat step(int action, bool& done);
+	double* returns; /* log(close[t+1] / close[t]), count - 1 of them */
+	size_t return_count;
+	double* atr;        /* trailing, for scaling unrealised pnl */
+	double* cost_scale; /* per bar, 1.0 unless cost_activity is set */
+	/* Control: substitutes a different return stream, leaving costs intact. */
+	const double* override_returns;
 
-	// Control: substitutes a different return stream, leaving costs intact.
-	void set_return_override(const std::vector<xfloat>* returns) { override_ = returns; }
+	double* state;
+	int32_t state_size;
+	int32_t t;
+	int32_t end;
+	int32_t position;
+	int32_t bars_held;
+	double entry_price;
+	double cost_per_unit;
+	double last_cost;
+	/* Position units charged this step, scaled like the cost, liquidation included. */
+	double last_units;
+	double last_gross;
+	const dd_allocator* alloc;
+} pa_env;
 
-	const std::vector<xfloat>& state() const { return state_; }
-	int state_size() const { return static_cast<int>(state_.size()); }
-	int index() const { return t_; }
-	int position() const { return position_; }
-	xfloat last_cost() const { return last_cost_; }
-	// Position units charged this step, scaled like the cost, liquidation included.
-	xfloat last_units() const { return last_units_; }
-	xfloat last_gross() const { return last_gross_; }
-	xfloat cost_per_unit() const { return cost_per_unit_; }
-	xfloat step_return(const int t) const { return override_ ? (*override_)[t] : returns_[t]; }
+dd_status pa_env_init(pa_env* e, const pa_series* series, const pa_features* features, const pa_env_config* config,
+                      dd_error* err);
+void pa_env_free(pa_env* e);
 
-	int first_bar() const;
-	int last_bar() const { return static_cast<int>(series_.bars.size()) - 2; }
+void pa_env_reset(pa_env* e, int32_t start, int32_t end);
+double pa_env_step(pa_env* e, int32_t action, bool* done);
 
-private:
-	void observe();
+static inline double pa_env_step_return(const pa_env* e, int32_t t)
+{
+	return e->override_returns != NULL ? e->override_returns[t] : e->returns[t];
+}
 
-	const bar_series& series_;
-	const feature_matrix& features_;
-	env_config config_;
+static inline int32_t pa_env_first_bar(const pa_env* e)
+{
+	return e->features->warmup;
+}
 
-	std::vector<xfloat> returns_;    // log(close[t+1] / close[t])
-	std::vector<xfloat> atr_;        // trailing, for scaling unrealised pnl
-	std::vector<xfloat> cost_scale_; // per bar, 1.0 unless cost_activity is set
-	const std::vector<xfloat>* override_ = nullptr;
+static inline int32_t pa_env_last_bar(const pa_env* e)
+{
+	return (int32_t)e->series->count - 2;
+}
 
-	std::vector<xfloat> state_;
-	int t_ = 0;
-	int end_ = 0;
-	int position_ = 0;
-	int bars_held_ = 0;
-	xfloat entry_price_ = 0.0;
-	xfloat cost_per_unit_ = 0.0;
-	xfloat last_cost_ = 0.0;
-	xfloat last_units_ = 0.0;
-	xfloat last_gross_ = 0.0;
-};
+/* source shuffled into out, both count long, with the seed's Fisher-Yates. For a generic series the returns are
+   shuffled only among those whose bars are the same duration apart, so a weekend gap stays a weekend gap; source
+   must then hold one fewer return than the series has bars. */
+dd_status pa_shuffled_returns(const double* source, size_t count, const pa_series* series, uint64_t seed, double* out,
+                              dd_error* err);
 
-std::vector<xfloat> shuffled_returns(const std::vector<xfloat>& source, uint64_t seed);
-std::vector<xfloat> shuffled_returns(const std::vector<xfloat>& source, const bar_series& series, uint64_t seed);
+#endif
