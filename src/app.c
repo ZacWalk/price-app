@@ -58,7 +58,15 @@ enum
 	ID_OPEN_MODEL,
 	ID_OPEN_DATA,
 	ID_SIMULATE,
-	ID_ALL_DATES
+	ID_ALL_DATES,
+	ID_TITLE
+};
+
+enum
+{
+	TITLE_WIDTH = 212,
+	BADGE_WIDTH = 240,
+	BRANDING_GAP = 10
 };
 
 #define PA_NO_POSITION ((int8_t)-2)
@@ -93,6 +101,7 @@ typedef struct pa_main_view
 	ui_button_state open_bars, open_run, show_all, help;
 	ui_button_state open_model, open_data, simulate;
 	ui_check_state all_dates;
+	ui_box_state branding;
 	ui_label_state title, badge;
 	ui_label_state header;
 	char header_text[PA_LABEL_TEXT];
@@ -941,18 +950,19 @@ static const ui_slot pa_slots[] = {
 // clang-format off
 static const ui_def pa_main_def[] = {
 	{.kind = UI_COLUMN, .children = 10, .pad = 12, .gap = 6, .state = offsetof(pa_main_view, root)},
-	{.kind = UI_ROW, .children = 2, .gap = 10, .align = UI_ALIGN_CENTRE},
-	{.kind = UI_LABEL, .state = offsetof(pa_main_view, title), .text = DD_STR("Alpha Experiments"),
+	{.kind = UI_ROW, .children = 2, .gap = BRANDING_GAP, .align = UI_ALIGN_STRETCH,
+	 .state = offsetof(pa_main_view, branding)},
+	{.kind = UI_LABEL, .id = ID_TITLE, .width = TITLE_WIDTH, .state = offsetof(pa_main_view, title), .text = DD_STR("Alpha Experiments"),
 	 .style = UI_TEXT_HEADING},
-	{.kind = UI_LABEL, .state = offsetof(pa_main_view, badge), .text = DD_STR("VIEW / RL MODEL BEHAVIOUR"),
+	{.kind = UI_LABEL, .width = BADGE_WIDTH, .state = offsetof(pa_main_view, badge), .text = DD_STR("VIEW / RL MODEL BEHAVIOUR"),
 	 .style = UI_TEXT_BADGE},
-	{.kind = UI_ROW, .children = 4, .gap = 8},
+	{.kind = UI_ROW, .children = 4, .gap = 8, .flags = UI_WRAP},
 	{.kind = UI_BUTTON, .id = ID_OPEN_MODEL, .state = offsetof(pa_main_view, open_model), .text = DD_STR("Load model")},
 	{.kind = UI_BUTTON, .id = ID_OPEN_DATA, .state = offsetof(pa_main_view, open_data), .text = DD_STR("Load data")},
 	{.kind = UI_BUTTON, .id = ID_SIMULATE, .state = offsetof(pa_main_view, simulate), .text = DD_STR("Run simulation"),
 	 .flags = UI_PRIMARY},
 	{.kind = UI_CHECK, .id = ID_ALL_DATES, .state = offsetof(pa_main_view, all_dates), .text = DD_STR("All dates")},
-	{.kind = UI_ROW, .children = 4, .gap = 8},
+	{.kind = UI_ROW, .children = 4, .gap = 8, .flags = UI_WRAP},
 	{.kind = UI_BUTTON, .id = ID_OPEN_BARS, .state = offsetof(pa_main_view, open_bars), .text = DD_STR("Open bars")},
 	{.kind = UI_BUTTON, .id = ID_OPEN_RUN, .state = offsetof(pa_main_view, open_run), .text = DD_STR("Open saved run")},
 	{.kind = UI_BUTTON, .id = ID_SHOW_ALL, .state = offsetof(pa_main_view, show_all), .text = DD_STR("Show all bars")},
@@ -995,6 +1005,8 @@ static const ui_def pa_main_def[] = {
      .state = offsetof(pa_main_view, footer),
      .buffer = offsetof(pa_main_view, footer_text),
      .capacity = sizeof(((pa_main_view*)0)->footer_text),
+     .flags = UI_WRAP,
+     .max_height = 42,
      .style = UI_TEXT_SMALL},
 	{.kind = UI_LABEL, .id = ID_LOAD_ERROR, .state = offsetof(pa_main_view, load_error),
 	 .buffer = offsetof(pa_main_view, error_text), .capacity = sizeof(((pa_main_view*)0)->error_text),
@@ -1234,7 +1246,7 @@ static void start_simulation(pa_viewer* a)
 	}
 	const pa_replay_request request = {.generation = a->main.view.generation,
 	                                   .all_dates = a->main.all_dates.value == UI_CHECK_ON};
-	const dd_status st = sys_queue_post(&a->queue, replay_job, a, dd_view_of(&request, sizeof request), NULL);
+	const dd_status st = sys_queue_post(&a->queue, replay_job, a, dd_view_of(&request, sizeof request));
 	if (st == DD_OK)
 	{
 		a->busy = true;
@@ -1349,6 +1361,9 @@ static uint32_t main_heard(void* ctx, ui_view* view, const ui_event* e, ui_reply
 		{
 			(void)ui_view_timer(view, TIMER_OFFSCREEN, PA_TICK_MS);
 		}
+		return UI_DONE;
+	case UI_EV_RESIZED:
+		ui_show(view, ID_TITLE, a->main.branding.control.bounds.width >= TITLE_WIDTH + BRANDING_GAP + BADGE_WIDTH);
 		return UI_DONE;
 	case UI_EV_TIMER:
 		if (e->id == TIMER_OFFSCREEN)

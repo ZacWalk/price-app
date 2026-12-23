@@ -3,7 +3,7 @@
   "dependencies": {
     "libnncpu": {
       "url": "https://github.com/ZacWalk/libnncpu.git",
-      "commit": "7b59ecddc458f3eadb5b6ed43ad1565d868bc887",
+      "commit": "8793a4724e8f6583d31dcd751549c82a10a37764",
       "method": "fetchcontent",
       "sibling": "../libnncpu"
     },
@@ -21,7 +21,7 @@
     },
     "libdesktop": {
       "url": "https://github.com/ZacWalk/libdesktop.git",
-      "commit": "4376191e0e6ad4555178d3d19140d3b0928fa43d",
+      "commit": "643a1e34b2eeea4b4efa3ade307cf4e061f80134",
       "method": "application",
       "sibling": "../libdesktop"
     },

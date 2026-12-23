@@ -104,6 +104,15 @@ def main():
                 expected = {"chart_series", "chart_bars", "chart_view"}
                 check(expected.issubset(tools), f"chart tools offered ({sorted(expected & tools)})")
 
+                for width, wide in ((480, False), (1400, True)):
+                    session.call("resize_window", {"width": width, "height": 900}, check=True)
+                    nodes = session.call("snapshot", {"view": "chart"}, check=True)["structuredContent"]["nodes"]
+                    names = {node["name"] for node in nodes}
+                    check(("Alpha Experiments" in names) == wide and "VIEW / RL MODEL BEHAVIOUR" in names,
+                          f"the badge remains when the title gives way at {width}")
+                    check({"Run simulation", "Show all bars", "Open saved run"} <= names,
+                          f"simulation and chart actions remain available at {width}")
+
                 series = session.call("chart_series", {}, check=True)["structuredContent"]
                 check(series.get("symbol") == "ETHUSDT" and series.get("bars") == BARS and
                       series.get("interval_ms") == INTERVAL_MS and series.get("format") == "SPQB-v1",
