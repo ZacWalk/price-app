@@ -113,10 +113,12 @@ pa_csv_kind pa_detect_csv_kind(const char* path, const dd_allocator* alloc);
 dd_status pa_load_trades_csv(const char* path, pa_builder* b, size_t* rows, dd_error* err);
 
 /* Binance kline columns carry taker buy volume and trade count, so a kline file produces the same bar as the raw trades
-   it was aggregated from. */
+   it was aggregated from. Every kline must span what the file's first one does and lie inside one bar; one that does
+   not is refused, never credited whole to the bar it opens in. */
 dd_status pa_load_klines_csv(const char* path, pa_builder* b, size_t* rows, dd_error* err);
 
-/* The interval a kline file was published at, from its first row's open and close times; 0 when no row carries both. */
+/* The interval a kline file was published at, from its first row's open and close times; 0 when no row carries both.
+   pa_load_klines_csv refuses a file whose later rows differ. */
 int64_t pa_kline_interval_ms(const char* path, const dd_allocator* alloc);
 
 /* Writes s to a new file at path. A series the reader would refuse is refused before anything is written; a file

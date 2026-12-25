@@ -84,7 +84,9 @@ static void account(dd_test* t)
 	     "{\"currency\":\"USD\",\"cash\":\"10\",\"equity\":\"90\",\"buying_power\":\"20\"}", 200},
 		{"https://paper-api.alpaca.markets/v2/positions",
 	     "[{\"symbol\":\"AAPL\",\"asset_class\":\"us_equity\",\"qty\":\"2.25\",\"market_value\":\"80\","
-	     "\"unrealized_pl\":\"-1.5\"}]",
+	     "\"unrealized_pl\":\"-1.5\"},"
+	     "{\"symbol\":\"AAPL261218P00100000\",\"asset_class\":\"us_option\",\"qty\":\"1\",\"market_value\":\"1\","
+	     "\"unrealized_pl\":\"0\"}]",
 	     200},
 		{"https://paper-api.alpaca.markets/v2/watchlists",
 	     "[{\"id\":\"3174d6df-7726-44b4-a5bd-7fda5ae6e009\",\"name\":\"My favourites\"},"
@@ -112,7 +114,9 @@ static void account(dd_test* t)
 	    DD_EXPECT_OK(t, pa_alpaca_read_account(client, keys, false, &arena, data, NULL)))
 	{
 		DD_EXPECT_EQ_U64(t, sizeof pages / sizeof pages[0], r.read);
-		DD_EXPECT_EQ_U64(t, 1, data->position_count);
+		DD_EXPECT_EQ_U64(t, 2, data->position_count);
+		DD_EXPECT(t, data->positions[1].unsupported);
+		DD_EXPECT_NEAR(t, 0.0, data->positions[1].price, 0.0);
 		DD_EXPECT_EQ_U64(t, 4, data->favourite_count);
 		DD_EXPECT_EQ_U64(t, 3, data->watchlist_count);
 		DD_EXPECT_EQ_U64(t, 3, data->watchlists[0].count);

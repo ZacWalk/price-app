@@ -82,6 +82,8 @@ def get_page(opener, query, headers):
 def download(folder, symbol, headers, prehistory=False):
     target = data_path(folder, symbol, prehistory)
     if target.exists():
+        if not target.is_file():
+            raise ValueError(f"{target} exists but is not a CSV file")
         return f"{symbol}: kept existing {target.name}"
     opener = build_opener(ProxyHandler({}), NoRedirect())
     ny = ZoneInfo("America/New_York")

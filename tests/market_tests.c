@@ -556,6 +556,17 @@ static void market_run_equity(dd_test* t)
 				}
 			}
 		}
+		/* A second data_hash, even an equal one, makes the record ambiguous. */
+		char repeated[96];
+		snprintf(repeated, sizeof repeated, "data_hash=%s\n data_hash = %s\n", hash, hash);
+		if (pa_test_path(t, folder, "manifest.txt", path) &&
+		    DD_EXPECT_OK(t, pa_write_file(path, pa_bytes(repeated, strlen(repeated)), &err)) &&
+		    pa_test_path(t, folder, "equity.csv", path) &&
+		    DD_EXPECT_OK(t, pa_write_file(path, pa_bytes(rows[0], strlen(rows[0])), &err)))
+		{
+			DD_EXPECT_STATUS(t, DD_MALFORMED, pa_read_run_equity(folder, &series, equity, positions, &err));
+			DD_EXPECT(t, strstr(err.text, "repeats the key data_hash") != NULL);
+		}
 	}
 	pa_series_free(&series);
 	pa_test_folder_remove(t, folder);
@@ -577,6 +588,10 @@ static void market_binance_csv(dd_test* t)
 		"1577836860000,100,101,99,100,10,1577836919999,1000,2147483648,5,0\n",
 		"1577836860000.5,100,101,99,100,10,1577836919999,1000,10,5,0\n",
 		"1577836860000,100,101,99,100,10,1577836919999,1000,10,5,\n",
+		/* A ten-minute kline, and a one-minute kline opening half a minute late, would each be credited whole to
+	       the one-minute bar they open in. */
+		"1577836860000,100,101,99,100,10,1577837459999,1000,10,5,0\n",
+		"1577836890000,100,101,99,100,10,1577836949999,1000,10,5,0\n",
 	};
 	dd_error err = {DD_OK, {0}};
 	for (size_t i = 0; i < sizeof klines / sizeof klines[0]; i += 1)
@@ -612,6 +627,19 @@ static void market_binance_csv(dd_test* t)
 		DD_EXPECT_EQ_U64(t, i == 0 ? 1 : 0, rows);
 		pa_builder_free(&builder);
 	}
+	/* Inside an hour bar a ten-minute kline would fit, but a file's klines all span what its first one does. */
+	const char* mixed = "1577836800000,100,101,99,100,10,1577836859999,1000,10,5,0\n"
+						"1577836860000,100,101,99,100,10,1577837459999,1000,10,5,0\n";
+	DD_EXPECT_OK(t, pa_write_file(path, pa_bytes(mixed, strlen(mixed)), &err));
+	pa_builder hourly;
+	pa_builder_init(&hourly, 3600000, t->alloc);
+	size_t mixed_rows = 0;
+	if (DD_EXPECT_STATUS(t, DD_INVALID_ARGUMENT, pa_load_klines_csv(path, &hourly, &mixed_rows, &err)))
+	{
+		DD_EXPECT(t, strstr(err.text, "unlike the file's first kline") != NULL);
+	}
+	DD_EXPECT_EQ_U64(t, 1, mixed_rows);
+	pa_builder_free(&hourly);
 	/* Two klines in one two-minute bar whose trades together pass an int32 are refused, not wrapped. */
 	const char* crowded = "1577836800000,100,101,99,100,10,1577836859999,1000,2147483647,5,0\n"
 						  "1577836860000,100,101,99,100,10,1577836919999,1000,1,5,0\n";

@@ -804,6 +804,7 @@ static dd_status pa_load_kline_lines(pa_lines* lines, const char* path, pa_build
 {
 	bool first = true;
 	size_t row = 0;
+	int64_t span = 0;
 	for (;;)
 	{
 		char* line = NULL;
@@ -865,6 +866,23 @@ static dd_status pa_load_kline_lines(pa_lines* lines, const char* path, pa_build
 		    k.volume < 0.0 || k.quote < 0.0 || k.buy_volume < 0.0 || k.buy_volume > k.volume || field[10] < 0.0)
 		{
 			return pa_binance_row_fail(path, row, err);
+		}
+		/* Binance closes a kline one millisecond before the next one opens. Every kline in a file spans what its
+		   first one does, as pa_kline_interval_ms reads the file's interval from that one, and each lies wholly
+		   inside one bar: a longer or misaligned kline would be credited to the bar it opens in. */
+		const int64_t kline_span = close_time - time + 1;
+		if (span == 0)
+		{
+			span = kline_span;
+		}
+		if (kline_span != span || time / b->interval_ms != close_time / b->interval_ms)
+		{
+			char when[PA_TIME_TEXT];
+			pa_format_time_ms(time, when);
+			char buf[PA_PATH + 200];
+			snprintf(buf, sizeof buf, "%s:%zu: the kline at %s spans %" PRId64 " ms, %s", path, row, when, kline_span,
+			         kline_span != span ? "unlike the file's first kline" : "across a bar boundary");
+			return pa_fail(err, DD_INVALID_ARGUMENT, buf);
 		}
 		if (!pa_builder_push_bar(b, &k))
 		{

@@ -141,8 +141,9 @@ range. `dd view --offscreen` paints, prints its status and exits without showing
 
 Binance import detects trades versus klines. Native klines default to their source interval and can only be
 aggregated to whole multiples of it. Daily and monthly archives land in the same directory: keep only one of them for
-any date. Overlapping or repeated klines and out-of-order trades are refused, never merged. Malformed numeric fields
-and invalid prices, volumes or counts fail the import; they are not skipped or replaced with gap-filled bars.
+any date. Overlapping or repeated klines and out-of-order trades are refused, never merged. Every kline in a file must
+span what its first one does and fall inside one output bar. Malformed numeric fields and invalid prices, volumes or
+counts fail the import; they are not skipped or replaced with gap-filled bars.
 
 Downloads support `trades`, `aggTrades`, `klines`, `fundingRate` and `metrics`. `aggTrades`, `fundingRate` and
 `metrics` remain raw downloads, not invented feature data. `--market um|cm|spot` selects acquisition routes; that does

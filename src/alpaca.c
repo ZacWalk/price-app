@@ -360,7 +360,8 @@ static void read_quotes(fg_client* client, pa_alpaca_credentials keys, dd_arena*
 			assets[i]->price = unique[slots[i]]->price;
 			assets[i]->previous_close = unique[slots[i]]->previous_close;
 		}
-		if (assets[i]->price == 0.0 && out->quote_error.status == DD_OK)
+		/* An unsupported asset is never quoted, by design: its dash is not a failed quote. */
+		if (!assets[i]->unsupported && assets[i]->price == 0.0 && out->quote_error.status == DD_OK)
 		{
 			(void)pa_fail(&out->quote_error, DD_NOT_FOUND, "Some portfolio prices were not available from Alpaca.");
 		}

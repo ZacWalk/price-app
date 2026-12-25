@@ -87,20 +87,19 @@ dd_status pa_env_init(pa_env* e, const pa_series* series, const pa_features* fea
 
 	for (size_t i = 0; i + 1 < n; i += 1)
 	{
-		const double a = series->bars[i].close;
-		const double b = series->bars[i + 1].close;
-		e->returns[i] = a > 0.0 && b > 0.0 ? (series->generic ? log(b) - log(a) : log(b / a)) : 0.0;
+		e->returns[i] = pa_log_change(series->bars[i].close, series->bars[i + 1].close, series->generic);
 	}
 
 	/* A trailing average true range, used only to express unrealised pnl in units the agent can compare across price
-	   levels. */
+	   levels. It is in price units, so it has no floor: one would treat the same market differently at another price
+	   scale. */
 	double running = 0.0;
 	for (size_t i = 0; i < n; i += 1)
 	{
 		const pa_bar* b = &series->bars[i];
 		const double range = b->high - b->low;
 		running = i == 0 ? range : running + (range - running) / 48.0;
-		e->atr[i] = running > 1e-9 ? running : 1e-9;
+		e->atr[i] = running;
 	}
 
 	/* A flat cost across every hour is wrong: `cli patterns` measures a 2x swing in activity by hour of day, and the
@@ -133,9 +132,11 @@ static void pa_env_observe(pa_env* e)
 		e->state[i] = row[i];
 	}
 	const double close = e->series->bars[e->t].close;
-	const double unrealised = e->position == 0 || e->entry_price <= 0.0
-	                              ? 0.0
-	                              : (double)e->position * (close - e->entry_price) / e->atr[e->t];
+	const double move = e->position == 0 || e->entry_price <= 0.0 ? 0.0
+	                                                              : (double)e->position * (close - e->entry_price);
+	const double atr = e->atr[e->t];
+	/* With no range at all, any move is off the scale. */
+	const double unrealised = atr > 0.0 ? move / atr : (move > 0.0 ? 10.0 : (move < 0.0 ? -10.0 : 0.0));
 	e->state[columns + 0] = (double)e->position;
 	e->state[columns + 1] = pa_clamp(unrealised, -10.0, 10.0);
 	e->state[columns + 2] = log1p((double)e->bars_held) / 5.0;

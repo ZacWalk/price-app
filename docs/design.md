@@ -102,7 +102,9 @@ Lookbacks count bars, not time, so changing the interval changes every horizon.
   10. The ensemble is the vote of the seeds and holds its position on a tie: a split vote is no opinion.
 - **Evidence**: every walk reports the baselines, each seed and the ensemble at 1, 2, 5 and 10 bps, a shuffled-returns
   control (shuffled only among returns of the same elapsed duration on generic data) and a rotated-timing control, the
-  median by Sharpe of eight rotations. If the shuffled control's ensemble Sharpe exceeds the real one's and 0.5, the
+  median by Sharpe of eight rotations. A rotation counter-rotates the returns the walk was scored on across every
+  record, so each keeps its position, cost and elapsed time. If the shuffled control's ensemble Sharpe exceeds the
+  real one's and 0.5, the
   walk prints `FAILED CONTROL` and exits 1. The console adds each variant's break-even cost and the headline by year.
 - **Selection**: parameters are chosen on `--valid`; the saved policy is the first seed, fixed before any test window
   is scored.
@@ -132,7 +134,8 @@ existing one. The file is one line of text, `ALPHA1|ohlc-v1|` and then, separate
 (`short-flat-long-next-open-v1` or `short-flat-long-next-close-v1`), the numerics, the interval, the time of the last
 training bar, the cost, the slippage, the switch margin, the calendar, the symbol and the training bars' hash; the
 network's mlp checkpoint follows. A checkpoint is written to a temporary file beside its path, flushed and moved into
-place, and is never written over.
+place, and is never written over. Loading one refuses a network the DQN does not build - other than ReLU hidden units,
+linear outputs and Adam, or with any parameter or optimizer state that is not finite - even when its shape fits.
 
 `pa_model_replay` replays a model over a series with the same interval and calendar: features warm up on earlier bars,
 and decisions start after the training cutoff unless `--all` asks for every date. `cli simulate` prints the result,

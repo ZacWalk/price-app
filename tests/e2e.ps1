@@ -31,6 +31,18 @@ if ($IsWindows) {
         if ($a.equity -cne $expected[$a.agent]) { throw "$($a.agent) differs from the pre-fix v1 equity baseline" }
     }
 }
+# The v1 rotation once dropped the last record, its return, cost and exposure, from the rotated control.
+foreach ($a in $first) {
+    $metrics = Import-Csv "$root/first/$($a.agent)/$($a.run)/metrics.csv"
+    $headline = $metrics | Where-Object { $_.variant -eq 'ensemble' -and $_.fold -eq '-1' -and $_.cost_bps -eq '5.00' }
+    $rotated = $metrics | Where-Object { $_.variant -eq 'control:ensemble-rotated' -and $_.fold -eq '-1' }
+    $checks++
+    if (-not $headline -or -not $rotated -or $headline.bars -ne $rotated.bars -or $headline.cost_paid -ne $rotated.cost_paid -or
+        $headline.turnover -ne $rotated.turnover -or $headline.time_long -ne $rotated.time_long -or
+        $headline.time_short -ne $rotated.time_short) {
+        throw "$($a.agent) rotation changed count, costs, turnover or exposure"
+    }
+}
 $a = $first | Where-Object agent -eq 'dqn'
 $b = $second | Where-Object agent -eq 'dqn'
 foreach ($filename in @('weights.bin', 'learning.csv')) {
